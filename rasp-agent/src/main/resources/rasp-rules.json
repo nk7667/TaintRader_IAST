@@ -1,0 +1,36 @@
+{
+  "command": {
+    "enabled": true,
+    "whitelist": ["ping"],
+    "dangerous": [";", "|", "&"]
+  },
+  "deserialization": {
+    "enabled": true,
+    "blacklist": [
+      "java.lang.Runtime",
+      "java.lang.ProcessBuilder",
+      "javax.naming.InitialContext",
+      "com.sun.rowset.JdbcRowSetImpl",
+      "org.apache.commons.collections.Transformer",
+      "org.apache.logging.log4j.core.appender.SocketAppender"
+    ]
+  },
+  "expression": {
+    "enabled": true,
+    "dangerous_patterns": ["runtime", "exec", "processbuilder", "class.forname"]
+  },
+  "class_loading": {
+    "enabled": true,
+    "blacklist": [
+      "java.lang.Runtime",
+      "java.lang.ProcessBuilder",
+      "javax.naming.InitialContext",
+      "com.sun.rowset.JdbcRowSetImpl",
+      "org.apache.commons.collections.Transformer",
+      "org.apache.logging.log4j.core.appender.SocketAppender"
+    ]
+  },
+  "thread": {
+    "enabled": true
+  }
+}

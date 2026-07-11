@@ -57,10 +57,27 @@ public class IastTransformer implements ClassFileTransformer {
             return SinkTransformer.transform(classfileBuffer);
         }
 
+        // ========== PreparedStatement Sanitizer 插桩点 ==========
+        // 目标：任何实现了 java.sql.PreparedStatement 的类（含 setString 方法）
+        // ★ 必须在 Statement Sink 之前检查！因为 PreparedStatement 也实现了 Statement
+        // 如果先匹配 Statement Sink，setString 净化就不会被应用
+        if (SanitizerTransformer.isPreparedStatementClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 PreparedStatement Sanitizer 目标类: " + className + ", loader=" + loader);
+            return SanitizerTransformer.transform(classfileBuffer);
+        }
+
         // ========== SQL Sink 插桩点 ==========
         // 目标：任何实现了 java.sql.Statement 的类（含 executeQuery(String) 方法）
+        // 注意：PreparedStatement 实现类已在上面被 PreparedStatement Sanitizer 路由拦截
         if (SinkTransformer.isStatementClass(className, classfileBuffer)) {
             System.out.println("[IAST Agent] 拦截到 Sink 目标类(Statement): " + className + ", loader=" + loader);
+            return SinkTransformer.transform(classfileBuffer);
+        }
+
+        // ========== SSRF Sink 插桩点 ==========
+        // 目标：HttpURLConnection 的具体子类（动态检测父类）
+        if (SinkTransformer.isHttpUrlConnectionClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 SSRF Sink 目标类: " + className + ", loader=" + loader);
             return SinkTransformer.transform(classfileBuffer);
         }
 
@@ -75,6 +92,13 @@ public class IastTransformer implements ClassFileTransformer {
         // 目标：java.lang.Thread（Bootstrap 类）—— 跨线程污点传递
         if (ThreadTransferTransformer.isTargetClass(className)) {
             System.out.println("[IAST Agent] 拦截到 ThreadTransfer 目标类: " + className + ", loader=" + loader);
+            return ThreadTransferTransformer.transform(classfileBuffer);
+        }
+
+        // ========== ThreadPoolExecutor 跨线程传播插桩点 ==========
+        // 目标：java.util.concurrent.ThreadPoolExecutor —— 线程池跨线程污点传递
+        if (ThreadTransferTransformer.isThreadPoolExecutorClass(className)) {
+            System.out.println("[IAST Agent] 拦截到 ThreadPoolTransfer 目标类: " + className + ", loader=" + loader);
             return ThreadTransferTransformer.transform(classfileBuffer);
         }
 

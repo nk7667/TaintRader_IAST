@@ -11,6 +11,8 @@ import org.objectweb.asm.*;
  * - java.sql.Statement.execute(String)    → SQL 注入
  * - java.sql.Statement.executeQuery(String) → SQL 注入
  * - java.sql.Statement.executeUpdate(String) → SQL 注入
+ * - HttpURLConnection.connect()           → SSRF
+ * - FileInputStream.<init>(String)        → Path Traversal
  *
  * Statement 是接口，不硬编码类名，而是检测类是否含 execute/executeQuery/executeUpdate 方法
  */
@@ -18,10 +20,26 @@ public class SinkTransformer {
 
     private static final String RUNTIME_CLASS = "java/lang/Runtime";
     private static final String PROCESS_BUILDER_CLASS = "java/lang/ProcessBuilder";
+    private static final String FILE_INPUT_STREAM_CLASS = "java/io/FileInputStream";
     private static final String HANDLER_CLASS = "com/iast/demo/handler/SinkHandler";
 
     public static boolean isTargetClass(String className) {
-        return RUNTIME_CLASS.equals(className) || PROCESS_BUILDER_CLASS.equals(className);
+        return RUNTIME_CLASS.equals(className) || PROCESS_BUILDER_CLASS.equals(className) || FILE_INPUT_STREAM_CLASS.equals(className);
+    }
+
+    /**
+     * 检查是否为 HttpURLConnection 的具体子类
+     * 排除抽象类 java/net/HttpURLConnection 本身
+     */
+    public static boolean isHttpUrlConnectionClass(String className, byte[] classfileBuffer) {
+        if ("java/net/HttpURLConnection".equals(className)) return false;
+
+        ClassReader cr = new ClassReader(classfileBuffer);
+        if ((cr.getAccess() & Opcodes.ACC_INTERFACE) != 0) return false;
+        if ((cr.getAccess() & Opcodes.ACC_ABSTRACT) != 0) return false;
+
+        // 仅检查直接父类是否为 java/net/HttpURLConnection
+        return "java/net/HttpURLConnection".equals(cr.getSuperName());
     }
 
     /**
@@ -109,6 +127,18 @@ public class SinkTransformer {
                 return new StatementExecuteUpdateMethodVisitor(api, mv);
             }
 
+            // HttpURLConnection.connect() → SSRF
+            if ("connect".equals(name) && "()V".equals(descriptor)) {
+                System.out.println("[IAST Agent] 找到Sink目标方法: HttpURLConnection.connect");
+                return new HttpUrlConnectMethodVisitor(api, mv);
+            }
+
+            // FileInputStream.<init>(String) → Path Traversal
+            if ("<init>".equals(name) && "(Ljava/lang/String;)V".equals(descriptor)) {
+                System.out.println("[IAST Agent] 找到Sink目标方法: FileInputStream.<init>(String)");
+                return new FileInputStreamCtorMethodVisitor(api, mv);
+            }
+
             return mv;
         }
     }
@@ -190,6 +220,29 @@ public class SinkTransformer {
             mv.visitMethodInsn(Opcodes.INVOKESTATIC,
                     HANDLER_CLASS, "onStatementExecuteUpdateEnter",
                     "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /** HttpURLConnection.connect() → SinkHandler.onHttpUrlConnectEnter(this) */
+    static class HttpUrlConnectMethodVisitor extends MethodVisitor {
+        public HttpUrlConnectMethodVisitor(int api, MethodVisitor mv) { super(api, mv); }
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);  // this (HttpURLConnection)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, HANDLER_CLASS, "onHttpUrlConnectEnter", "(Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /** FileInputStream.<init>(String) → SinkHandler.onFileInputStreamCtorEnter(this, path) */
+    static class FileInputStreamCtorMethodVisitor extends MethodVisitor {
+        public FileInputStreamCtorMethodVisitor(int api, MethodVisitor mv) { super(api, mv); }
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);  // this (FileInputStream)
+            mv.visitVarInsn(Opcodes.ALOAD, 1);  // path (String)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, HANDLER_CLASS, "onFileInputStreamCtorEnter", "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
         }
     }
 }

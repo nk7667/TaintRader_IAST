@@ -160,6 +160,39 @@ public class SinkHandler {
         return null;
     }
 
+    // ========================= SSRF Sink =========================
+
+    public static void onHttpUrlConnectEnter(Object connection) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || connection == null) return;
+
+        try {
+            java.lang.reflect.Method getURLMethod = connection.getClass().getMethod("getURL");
+            Object url = getURLMethod.invoke(connection);
+            String urlStr = url.toString();
+            checkAndReport(urlStr, "HttpURLConnection.connect", "SSRF");
+        } catch (Exception e) {
+            try {
+                String connStr = connection.toString();
+                TaintTag tag = findSubstringTaint(connStr);
+                if (tag != null) {
+                    createReport("SSRF", tag, connStr, "HttpURLConnection.connect");
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    // ========================= Path Traversal Sink =========================
+
+    public static void onFileInputStreamCtorEnter(Object fis, Object path) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || path == null) return;
+        String pathStr = (path instanceof String) ? (String) path : path.toString();
+        checkAndReport(pathStr, "FileInputStream.<init>", "PathTraversal");
+    }
+
+    // ========================= 工具方法 =========================
+
     private static String joinCommand(List<?> commandList) {
         String result = "";
         for (int i = 0; i < commandList.size(); i++) {

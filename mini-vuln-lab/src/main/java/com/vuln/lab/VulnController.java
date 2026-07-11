@@ -6,20 +6,19 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.BufferedReader;
+import java.io.FileInputStream;
 import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
-/**
- * 最小漏洞靶场
- * 四个接口，覆盖命令注入和SQL注入：
- * 1. /rce/runtime?cmd=...      → Runtime.exec(String)
- * 2. /rce/ping?host=...        → "ping " + host → Runtime.exec(String)
- * 3. /sqli/statement?name=...  → Statement.executeQuery(sql)
- * 4. /sqli/safe?name=...       → PreparedStatement（安全写法，不应报漏洞）
- */
 @RestController
 public class VulnController {
 
@@ -32,13 +31,9 @@ public class VulnController {
             Process p = Runtime.getRuntime().exec(cmd);
             BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
             String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line).append("\n");
-            }
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
             reader.close();
-        } catch (Exception e) {
-            return "Error: " + e.getMessage();
-        }
+        } catch (Exception e) { return "Error: " + e.getMessage(); }
         return sb.toString();
     }
 
@@ -50,13 +45,9 @@ public class VulnController {
             Process p = Runtime.getRuntime().exec(command);
             BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
             String line;
-            while ((line = reader.readLine()) != null) {
-                sb.append(line).append("\n");
-            }
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
             reader.close();
-        } catch (Exception e) {
-            return "Error: " + e.getMessage();
-        }
+        } catch (Exception e) { return "Error: " + e.getMessage(); }
         return sb.toString();
     }
 
@@ -68,20 +59,13 @@ public class VulnController {
         try {
             Connection conn = DriverManager.getConnection("jdbc:h2:mem:testdb", "sa", "");
             Statement stmt = conn.createStatement();
-            // 漏洞代码：直接拼接用户输入
             String sql = "SELECT * FROM users WHERE name = '" + name + "'";
             ResultSet rs = stmt.executeQuery(sql);
             while (rs.next()) {
-                sb.append("id=").append(rs.getInt("id"))
-                  .append(", name=").append(rs.getString("name"))
-                  .append("\n");
+                sb.append("id=").append(rs.getInt("id")).append(", name=").append(rs.getString("name")).append("\n");
             }
-            rs.close();
-            stmt.close();
-            conn.close();
-        } catch (Exception e) {
-            return "Error: " + e.getMessage();
-        }
+            rs.close(); stmt.close(); conn.close();
+        } catch (Exception e) { return "Error: " + e.getMessage(); }
         return sb.length() > 0 ? sb.toString() : "No results";
     }
 
@@ -90,22 +74,15 @@ public class VulnController {
         StringBuilder sb = new StringBuilder();
         try {
             Connection conn = DriverManager.getConnection("jdbc:h2:mem:testdb", "sa", "");
-            // 安全写法：参数化查询，不应报漏洞（B3 Sanitizer 阶段会处理）
             String sql = "SELECT * FROM users WHERE name = ?";
             java.sql.PreparedStatement pstmt = conn.prepareStatement(sql);
             pstmt.setString(1, name);
             ResultSet rs = pstmt.executeQuery();
             while (rs.next()) {
-                sb.append("id=").append(rs.getInt("id"))
-                  .append(", name=").append(rs.getString("name"))
-                  .append("\n");
+                sb.append("id=").append(rs.getInt("id")).append(", name=").append(rs.getString("name")).append("\n");
             }
-            rs.close();
-            pstmt.close();
-            conn.close();
-        } catch (Exception e) {
-            return "Error: " + e.getMessage();
-        }
+            rs.close(); pstmt.close(); conn.close();
+        } catch (Exception e) { return "Error: " + e.getMessage(); }
         return sb.length() > 0 ? sb.toString() : "No results";
     }
 
@@ -115,21 +92,14 @@ public class VulnController {
         try {
             Connection conn = DriverManager.getConnection("jdbc:h2:mem:testdb", "sa", "");
             Statement stmt = conn.createStatement();
-            // Sanitizer：Integer.parseInt 消除污点，后续拼接不应报漏洞
             int safeId = Integer.parseInt(id);
             String sql = "SELECT * FROM users WHERE id = " + safeId;
             ResultSet rs = stmt.executeQuery(sql);
             while (rs.next()) {
-                sb.append("id=").append(rs.getInt("id"))
-                  .append(", name=").append(rs.getString("name"))
-                  .append("\n");
+                sb.append("id=").append(rs.getInt("id")).append(", name=").append(rs.getString("name")).append("\n");
             }
-            rs.close();
-            stmt.close();
-            conn.close();
-        } catch (Exception e) {
-            return "Error: " + e.getMessage();
-        }
+            rs.close(); stmt.close(); conn.close();
+        } catch (Exception e) { return "Error: " + e.getMessage(); }
         return sb.length() > 0 ? sb.toString() : "No results";
     }
 
@@ -138,22 +108,74 @@ public class VulnController {
     @GetMapping("/rce/thread")
     public String rceThread(@RequestParam String cmd) throws Exception {
         StringBuilder sb = new StringBuilder();
-        // 漏洞：在子线程里执行用户输入的命令
         Thread t = new Thread(() -> {
             try {
                 Process p = Runtime.getRuntime().exec(cmd);
                 BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
                 String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line).append("\n");
-                }
+                while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
                 reader.close();
-            } catch (Exception e) {
-                sb.append("Error: " + e.getMessage());
-            }
+            } catch (Exception e) { sb.append("Error: " + e.getMessage()); }
         });
         t.start();
-        t.join(5000);  // 等子线程完成
+        t.join(5000);
+        return sb.length() > 0 ? sb.toString() : "No output (timeout)";
+    }
+
+    // ========================= C2: SSRF =========================
+
+    @GetMapping("/ssrf/fetch")
+    public String ssrfFetch(@RequestParam String url) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            URL u = new URL(url);
+            HttpURLConnection conn = (HttpURLConnection) u.openConnection();
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            conn.connect();
+            int code = conn.getResponseCode();
+            sb.append("Status: ").append(code);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+            String line;
+            while ((line = reader.readLine()) != null && sb.length() < 500) { sb.append(line).append("\n"); }
+            reader.close();
+            conn.disconnect();
+        } catch (Exception e) { return "Error: " + e.getMessage(); }
+        return sb.toString();
+    }
+
+    // ========================= C3: Path Traversal =========================
+
+    @GetMapping("/pathtraversal/read")
+    public String pathTraversalRead(@RequestParam String file) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            FileInputStream fis = new FileInputStream(file);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(fis));
+            String line;
+            while ((line = reader.readLine()) != null && sb.length() < 500) { sb.append(line).append("\n"); }
+            reader.close();
+        } catch (Exception e) { return "Error: " + e.getMessage(); }
+        return sb.length() > 0 ? sb.toString() : "Empty file";
+    }
+
+    // ========================= C5: ThreadPoolExecutor 跨线程 =========================
+
+    @GetMapping("/rce/threadpool")
+    public String rceThreadPool(@RequestParam String cmd) throws Exception {
+        ExecutorService executor = Executors.newFixedThreadPool(1);
+        StringBuilder sb = new StringBuilder();
+        Future<?> future = executor.submit(() -> {
+            try {
+                Process p = Runtime.getRuntime().exec(cmd);
+                BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                String line;
+                while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+                reader.close();
+            } catch (Exception e) { sb.append("Error: " + e.getMessage()); }
+        });
+        future.get(5000, TimeUnit.MILLISECONDS);
+        executor.shutdown();
         return sb.length() > 0 ? sb.toString() : "No output (timeout)";
     }
 }

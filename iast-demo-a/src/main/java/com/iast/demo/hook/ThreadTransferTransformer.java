@@ -3,15 +3,13 @@ package com.iast.demo.hook;
 import org.objectweb.asm.*;
 
 /**
- * Thread Transfer Transformer —— 在 Thread.start() 入口注入跨线程污点传递回调
+ * Thread Transfer Transformer —— 跨线程污点传递插桩
  *
- * 插桩逻辑：
- * 1. 方法入口处，加载 this（Thread 对象）
- * 2. 调用 ThreadTransferHandler.onThreadStartEnter(this)
- *
- * 为什么只在 start() 而不是构造函数？
- * - 构造函数时线程还没创建，Thread 对象还没完全初始化
- * - start() 是线程即将启动的时刻，此时传递最准确
+ * 支持两种传递机制：
+ * 1. Thread.start()：入口插桩，调用 ThreadTransferHandler.onThreadStartEnter(this)
+ * 2. ThreadPoolExecutor.execute(Runnable)：入口插桩，替换 Runnable 参数
+ *    - ALOAD 1 → INVOKESTATIC wrapIfNeeded → ASTORE 1
+ *    - 将原始 Runnable 替换为 TaintRunnableWrapper 包装后的实例
  */
 public class ThreadTransferTransformer {
 
@@ -19,6 +17,14 @@ public class ThreadTransferTransformer {
 
     public static boolean isTargetClass(String className) {
         return "java/lang/Thread".equals(className);
+    }
+
+    /**
+     * 检测类是否为 ThreadPoolExecutor（精确匹配）
+     * 注意：不包括其子类，因为 execute() 方法定义在 ThreadPoolExecutor 中
+     */
+    public static boolean isThreadPoolExecutorClass(String className) {
+        return "java/util/concurrent/ThreadPoolExecutor".equals(className);
     }
 
     public static byte[] transform(byte[] originalBytes) {
@@ -46,6 +52,12 @@ public class ThreadTransferTransformer {
                 return new ThreadStartMethodVisitor(api, mv);
             }
 
+            // ThreadPoolExecutor.execute(Runnable)
+            if ("execute".equals(name) && "(Ljava/lang/Runnable;)V".equals(descriptor)) {
+                System.out.println("[IAST Agent] 找到ThreadPoolTransfer目标方法: ThreadPoolExecutor.execute");
+                return new ThreadPoolExecuteMethodVisitor(api, mv);
+            }
+
             return mv;
         }
     }
@@ -63,6 +75,36 @@ public class ThreadTransferTransformer {
             mv.visitMethodInsn(Opcodes.INVOKESTATIC,
                     HANDLER_CLASS, "onThreadStartEnter",
                     "(Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /**
+     * ThreadPoolExecutor.execute(Runnable) 入口插桩：
+     * 替换 Runnable 参数为 TaintRunnableWrapper 包装后的实例
+     *
+     * 插桩逻辑（ENTER）：
+     *   ALOAD 1                      // 加载 Runnable 参数
+     *   INVOKESTATIC wrapIfNeeded    // ThreadTransferHandler.wrapIfNeeded(Runnable)Runnable
+     *   ASTORE 1                     // 替换原始 Runnable 为包装后的
+     *
+     * 栈变化：[...] -> [..., runnable] -> [..., wrappedRunnable] -> [...]
+     */
+    static class ThreadPoolExecuteMethodVisitor extends MethodVisitor {
+        public ThreadPoolExecuteMethodVisitor(int api, MethodVisitor methodVisitor) {
+            super(api, methodVisitor);
+        }
+
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            // ALOAD 1: 加载 Runnable 参数（slot 0=this, slot 1=Runnable command）
+            mv.visitVarInsn(Opcodes.ALOAD, 1);
+            // INVOKESTATIC: ThreadTransferHandler.wrapIfNeeded(Runnable)Runnable
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                    HANDLER_CLASS, "wrapIfNeeded",
+                    "(Ljava/lang/Runnable;)Ljava/lang/Runnable;", false);
+            // ASTORE 1: 替换原始 Runnable 为包装后的
+            mv.visitVarInsn(Opcodes.ASTORE, 1);
         }
     }
 }

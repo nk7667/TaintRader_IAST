@@ -129,6 +129,17 @@ public class TaintContext {
                 + ", 接收 " + transfer.stringTaints.size() + " 个值级污点");
     }
 
+    /** TaintRunnableWrapper.run() 中调用：从传递数据包恢复污点上下文 */
+    public static void restoreFromTransfer(TaintTransfer transfer) {
+        if (transfer == null) return;
+        taintStringMap.get().putAll(transfer.stringTaints);
+        inRequest.set(true);
+        httpRequest.set(transfer.httpRequest);
+        httpResponse.set(transfer.httpResponse);
+        System.out.println("[IAST] 🔄 线程池恢复污点: " + Thread.currentThread().getName()
+                + ", 恢复 " + transfer.stringTaints.size() + " 个值级污点");
+    }
+
     /** 清理中转站中已结束线程的残留数据 */
     public static void cleanupTransferStation() {
         for (Thread t : transferStation.keySet()) {

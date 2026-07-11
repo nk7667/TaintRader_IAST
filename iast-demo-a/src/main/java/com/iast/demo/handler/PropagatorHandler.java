@@ -12,6 +12,7 @@ import com.iast.demo.core.TaintContext;
 public class PropagatorHandler {
 
     public static void onConcatExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
 
         TaintContext.setInHandler(true);
@@ -33,6 +34,7 @@ public class PropagatorHandler {
     }
 
     public static void onStringBuilderAppendExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
 
         TaintContext.setInHandler(true);
@@ -54,6 +56,7 @@ public class PropagatorHandler {
     }
 
     public static void onStringBufferAppendExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
 
         TaintContext.setInHandler(true);
@@ -80,6 +83,7 @@ public class PropagatorHandler {
      * 防递归：通过 inHandler 守卫避免日志 toString() 触发二次回调
      */
     public static void onBuilderToStringExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null || thisObj == null) return;
 
         TaintContext.setInHandler(true);
@@ -97,6 +101,7 @@ public class PropagatorHandler {
     }
 
     public static void onUrlDecodeExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
 
         TaintContext.setInHandler(true);

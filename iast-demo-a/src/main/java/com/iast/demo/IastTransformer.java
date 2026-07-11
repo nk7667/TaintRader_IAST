@@ -51,10 +51,31 @@ public class IastTransformer implements ClassFileTransformer {
         }
 
         // ========== Sink 插桩点 ==========
-        // 目标：java.lang.Runtime（Bootstrap 类，loader=null）
+        // 目标：java.lang.Runtime / java.lang.ProcessBuilder（Bootstrap 类）
         if (SinkTransformer.isTargetClass(className)) {
             System.out.println("[IAST Agent] 拦截到 Sink 目标类: " + className + ", loader=" + loader);
             return SinkTransformer.transform(classfileBuffer);
+        }
+
+        // ========== SQL Sink 插桩点 ==========
+        // 目标：任何实现了 java.sql.Statement 的类（含 executeQuery(String) 方法）
+        if (SinkTransformer.isStatementClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 Sink 目标类(Statement): " + className + ", loader=" + loader);
+            return SinkTransformer.transform(classfileBuffer);
+        }
+
+        // ========== Sanitizer 插桩点 ==========
+        // 目标：java.lang.Integer / java.lang.Long（Bootstrap 类）
+        if (SanitizerTransformer.isTargetClass(className)) {
+            System.out.println("[IAST Agent] 拦截到 Sanitizer 目标类: " + className + ", loader=" + loader);
+            return SanitizerTransformer.transform(classfileBuffer);
+        }
+
+        // ========== Thread Transfer 插桩点 ==========
+        // 目标：java.lang.Thread（Bootstrap 类）—— 跨线程污点传递
+        if (ThreadTransferTransformer.isTargetClass(className)) {
+            System.out.println("[IAST Agent] 拦截到 ThreadTransfer 目标类: " + className + ", loader=" + loader);
+            return ThreadTransferTransformer.transform(classfileBuffer);
         }
 
         return null;

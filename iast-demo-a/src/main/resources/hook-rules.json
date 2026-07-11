@@ -1,0 +1,34 @@
+{
+  "rules": [
+    {"type":"HTTP","className":"*","methodName":"service","descriptor":"javax/servlet/http/HttpServletRequest","handlerClass":"com/iast/demo/handler/HttpHandler","handlerMethod":"onServiceEnter","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false},
+    {"type":"HTTP","className":"*","methodName":"service","descriptor":"javax/servlet/http/HttpServletRequest","handlerClass":"com/iast/demo/handler/HttpHandler","handlerMethod":"onServiceExit","handlerDescriptor":"()V","injectPosition":"EXIT","isStatic":false},
+    {"type":"HTTP","className":"*","methodName":"doFilter","descriptor":"javax/servlet/http/HttpServletRequest","handlerClass":"com/iast/demo/handler/HttpHandler","handlerMethod":"onServiceEnter","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false},
+    {"type":"HTTP","className":"*","methodName":"doFilter","descriptor":"javax/servlet/http/HttpServletRequest","handlerClass":"com/iast/demo/handler/HttpHandler","handlerMethod":"onServiceExit","handlerDescriptor":"()V","injectPosition":"EXIT","isStatic":false},
+    {"type":"SOURCE","className":"*","methodName":"getParameter","descriptor":"(Ljava/lang/String;)Ljava/lang/String;","handlerClass":"com/iast/demo/handler/SourceHandler","handlerMethod":"onGetParameterExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)V","injectPosition":"EXIT","isStatic":false},
+    {"type":"SOURCE","className":"*","methodName":"getHeader","descriptor":"(Ljava/lang/String;)Ljava/lang/String;","handlerClass":"com/iast/demo/handler/SourceHandler","handlerMethod":"onGetHeaderExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)V","injectPosition":"EXIT","isStatic":false},
+    {"type":"SOURCE","className":"*","methodName":"resolveName","descriptor":"(Ljava/lang/String;Lorg/springframework/core/MethodParameter;Lorg/springframework/web/context/request/NativeWebRequest;)Ljava/lang/Object;","handlerClass":"com/iast/demo/handler/SourceHandler","handlerMethod":"onResolveNameExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/String;)V","injectPosition":"EXIT","isStatic":false},
+    {"type":"PROPAGATOR","className":"java/lang/String","methodName":"concat","descriptor":"(Ljava/lang/String;)Ljava/lang/String;","handlerClass":"com/iast/demo/handler/PropagatorHandler","handlerMethod":"onConcatExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"EXIT","isStatic":false},
+    {"type":"PROPAGATOR","className":"java/lang/StringBuilder","methodName":"append","descriptor":"(Ljava/lang/String;)Ljava/lang/StringBuilder;","handlerClass":"com/iast/demo/handler/PropagatorHandler","handlerMethod":"onStringBuilderAppendExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"EXIT","isStatic":false},
+    {"type":"PROPAGATOR","className":"java/lang/StringBuilder","methodName":"append","descriptor":"(Ljava/lang/Object;)Ljava/lang/StringBuilder;","handlerClass":"com/iast/demo/handler/PropagatorHandler","handlerMethod":"onStringBuilderAppendExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"EXIT","isStatic":false},
+    {"type":"PROPAGATOR","className":"java/lang/StringBuffer","methodName":"append","descriptor":"(Ljava/lang/String;)Ljava/lang/StringBuffer;","handlerClass":"com/iast/demo/handler/PropagatorHandler","handlerMethod":"onStringBufferAppendExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"EXIT","isStatic":false},
+    {"type":"PROPAGATOR","className":"java/net/URLDecoder","methodName":"decode","descriptor":"(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;","handlerClass":"com/iast/demo/handler/PropagatorHandler","handlerMethod":"onUrlDecodeExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"EXIT","isStatic":true},
+    {"type":"SANITIZER","className":"java/lang/Integer","methodName":"parseInt","descriptor":"(Ljava/lang/String;)I","handlerClass":"com/iast/demo/handler/SanitizerHandler","handlerMethod":"onParseIntExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"EXIT","isStatic":true},
+    {"type":"SANITIZER","className":"java/lang/Long","methodName":"parseLong","descriptor":"(Ljava/lang/String;)J","handlerClass":"com/iast/demo/handler/SanitizerHandler","handlerMethod":"onParseLongExit","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"EXIT","isStatic":true},
+    {"type":"SINK","className":"java/lang/Runtime","methodName":"exec","descriptor":"(Ljava/lang/String;)Ljava/lang/Process;","handlerClass":"com/iast/demo/handler/SinkHandler","handlerMethod":"onExecEnter","handlerDescriptor":"(Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false},
+    {"type":"SINK","className":"java/lang/ProcessBuilder","methodName":"start","descriptor":"()Ljava/lang/Process;","handlerClass":"com/iast/demo/handler/SinkHandler","handlerMethod":"onProcessBuilderStartEnter","handlerDescriptor":"(Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false},
+    {"type":"SINK","className":"java/sql/Statement","methodName":"execute","descriptor":"(Ljava/lang/String;)Z","handlerClass":"com/iast/demo/handler/SinkHandler","handlerMethod":"onStatementExecuteEnter","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false},
+    {"type":"SINK","className":"java/sql/Statement","methodName":"executeQuery","descriptor":"(Ljava/lang/String;)Ljava/sql/ResultSet;","handlerClass":"com/iast/demo/handler/SinkHandler","handlerMethod":"onStatementExecuteQueryEnter","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false},
+    {"type":"SINK","className":"java/sql/Statement","methodName":"executeUpdate","descriptor":"(Ljava/lang/String;)I","handlerClass":"com/iast/demo/handler/SinkHandler","handlerMethod":"onStatementExecuteUpdateEnter","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false}
+  ],
+  "retransformClasses": [
+    "java.lang.Runtime",
+    "java.lang.ProcessBuilder",
+    "java.lang.String",
+    "java.lang.StringBuilder",
+    "java.lang.StringBuffer",
+    "java.net.URLDecoder",
+    "java.lang.Integer",
+    "java.lang.Long",
+    "java.lang.Thread"
+  ]
+}

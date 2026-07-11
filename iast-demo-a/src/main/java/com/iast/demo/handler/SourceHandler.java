@@ -9,16 +9,19 @@ import com.iast.demo.core.TaintContext;
 public class SourceHandler {
 
     public static void onGetParameterExit(Object returnValue, Object requestObj, String paramName) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest()) return;
         markSource(returnValue, requestObj, "getParameter", paramName);
     }
 
     public static void onGetHeaderExit(Object returnValue, Object requestObj, String headerName) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest()) return;
         markSource(returnValue, requestObj, "getHeader", headerName);
     }
 
     public static void onResolveNameExit(Object returnValue, Object resolverObj, String paramName) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest()) return;
         markSource(returnValue, resolverObj, "resolveName", paramName);
     }

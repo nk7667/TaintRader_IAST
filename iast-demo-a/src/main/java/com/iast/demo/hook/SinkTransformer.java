@@ -3,23 +3,16 @@ package com.iast.demo.hook;
 import org.objectweb.asm.*;
 
 /**
- * Sink Transformer —— 在 Runtime.exec() 入口注入 SinkHandler 回调
+ * Sink Transformer —— 在危险函数入口注入 SinkHandler 回调
  *
- * ┌─────────────────────────────────────────────────────────────────┐
- * │  插桩点类型：Sink                                                │
- * │  插桩目标：java.lang.Runtime.exec(String)                       │
- * │  插桩方式：入口（方法执行前）—— 检查参数是否为污点                  │
- * │                                                                 │
- * │  ★ 和 RASP 的注入位置完全一致（visitCode），但检测逻辑不同       │
- * │  RASP：cmd.contains(";") → 检查内容                             │
- * │  IAST：TaintContext.isTainted(cmd) → 检查来源                   │
- * └─────────────────────────────────────────────────────────────────┘
+ * 支持的 Sink 类型：
+ * - java.lang.Runtime.exec(String)        → 命令注入
+ * - java.lang.ProcessBuilder.start()      → 命令注入
+ * - java.sql.Statement.execute(String)    → SQL 注入
+ * - java.sql.Statement.executeQuery(String) → SQL 注入
+ * - java.sql.Statement.executeUpdate(String) → SQL 注入
  *
- * 这个 Transformer 和 RASP 阶段2/3 的 RuntimeExecTransformer 结构几乎一样：
- * - 相同的目标方法：Runtime.exec(String)
- * - 相同的注入位置：visitCode()（方法入口）
- * - 相同的 Bootstrap 类可见性处理：appendToBootstrapClassLoaderSearch
- * - 唯一差异：调用的是 SinkHandler.onExecEnter() 而非 RaspProtector.checkCommand()
+ * Statement 是接口，不硬编码类名，而是检测类是否含 execute/executeQuery/executeUpdate 方法
  */
 public class SinkTransformer {
 
@@ -32,12 +25,34 @@ public class SinkTransformer {
     }
 
     /**
-     * 注入的等价 Java 代码：
-     *   Process exec(String command) {
-     *       SinkHandler.onExecEnter(command);  // ← 入口注入
-     *       // ... 原始方法体 ...
-     *   }
+     * 检查是否为 Statement 实现类（含 executeQuery(String) 方法的具体类）
+     * 排除 java/sql/Statement 接口本身
      */
+    public static boolean isStatementClass(String className, byte[] classfileBuffer) {
+        // 排除接口和抽象类
+        if ("java/sql/Statement".equals(className)) return false;
+        if ("java/sql/PreparedStatement".equals(className)) return false;
+
+        ClassReader cr = new ClassReader(classfileBuffer);
+        // 检查是否为接口或抽象类
+        if ((cr.getAccess() & Opcodes.ACC_INTERFACE) != 0) return false;
+        if ((cr.getAccess() & Opcodes.ACC_ABSTRACT) != 0) return false;
+
+        final boolean[] found = {false};
+        cr.accept(new ClassVisitor(Opcodes.ASM9) {
+            @Override
+            public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                              String signature, String[] exceptions) {
+                if ("executeQuery".equals(name)
+                        && descriptor.startsWith("(Ljava/lang/String;)")) {
+                    found[0] = true;
+                }
+                return null;
+            }
+        }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        return found[0];
+    }
+
     public static byte[] transform(byte[] originalBytes) {
         ClassReader cr = new ClassReader(originalBytes);
         ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES);
@@ -57,42 +72,57 @@ public class SinkTransformer {
                                           String signature, String[] exceptions) {
             MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
 
+            // Runtime.exec(String)
             if ("exec".equals(name)
                     && "(Ljava/lang/String;)Ljava/lang/Process;".equals(descriptor)) {
                 System.out.println("[IAST Agent] 找到Sink目标方法: " + name + descriptor);
                 return new ExecMethodVisitor(api, mv);
             }
 
+            // ProcessBuilder.start()
             if ("start".equals(name)
                     && "()Ljava/lang/Process;".equals(descriptor)) {
                 System.out.println("[IAST Agent] 找到Sink目标方法: ProcessBuilder.start");
                 return new ProcessBuilderStartMethodVisitor(api, mv);
             }
+
+            // Statement.execute(String) —— 灵活匹配：方法名匹配 + 首参数是 String
+            if ("execute".equals(name)
+                    && descriptor.startsWith("(Ljava/lang/String;)")
+                    && descriptor.endsWith(")Z")) {
+                System.out.println("[IAST Agent] 找到Sink目标方法: Statement.execute" + descriptor);
+                return new StatementExecuteMethodVisitor(api, mv);
+            }
+
+            // Statement.executeQuery(String) —— 灵活匹配
+            if ("executeQuery".equals(name)
+                    && descriptor.startsWith("(Ljava/lang/String;)")) {
+                System.out.println("[IAST Agent] 找到Sink目标方法: Statement.executeQuery" + descriptor);
+                return new StatementExecuteQueryMethodVisitor(api, mv);
+            }
+
+            // Statement.executeUpdate(String) —— 灵活匹配
+            if ("executeUpdate".equals(name)
+                    && descriptor.startsWith("(Ljava/lang/String;)")
+                    && descriptor.endsWith(")I")) {
+                System.out.println("[IAST Agent] 找到Sink目标方法: Statement.executeUpdate" + descriptor);
+                return new StatementExecuteUpdateMethodVisitor(api, mv);
+            }
+
             return mv;
         }
     }
 
-    /**
-     * 在 Runtime.exec(String) 的入口注入 SinkHandler 回调
-     *
-     * 指令序列（方法体最前面）：
-     *   ALOAD 1                          // 加载 command 参数（slot 0 = this, slot 1 = command）
-     *   INVOKESTATIC SinkHandler.onExecEnter(Object)V
-     *
-     * 和 RASP 的 ProcessBuilderTransformer 几乎一样，只是：
-     * - 没有 12 条指令的条件跳转（不需要 null 检查，Handler 内部处理）
-     * - 没有 SecurityException 阻断（IAST 只观察，不阻断）
-     */
-    static class ExecMethodVisitor extends MethodVisitor {
+    // ========================= 具体方法插桩 =========================
 
+    /** Runtime.exec(String) → SinkHandler.onExecEnter(command) */
+    static class ExecMethodVisitor extends MethodVisitor {
         public ExecMethodVisitor(int api, MethodVisitor methodVisitor) {
             super(api, methodVisitor);
         }
-
         @Override
         public void visitCode() {
             super.visitCode();
-
             mv.visitVarInsn(Opcodes.ALOAD, 1);
             mv.visitMethodInsn(Opcodes.INVOKESTATIC,
                     HANDLER_CLASS, "onExecEnter",
@@ -100,20 +130,66 @@ public class SinkTransformer {
         }
     }
 
+    /** ProcessBuilder.start() → SinkHandler.onProcessBuilderStartEnter(this) */
     static class ProcessBuilderStartMethodVisitor extends MethodVisitor {
-
         public ProcessBuilderStartMethodVisitor(int api, MethodVisitor methodVisitor) {
             super(api, methodVisitor);
         }
-
         @Override
         public void visitCode() {
             super.visitCode();
-
             mv.visitVarInsn(Opcodes.ALOAD, 0);
             mv.visitMethodInsn(Opcodes.INVOKESTATIC,
                     HANDLER_CLASS, "onProcessBuilderStartEnter",
                     "(Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /** Statement.execute(String) → SinkHandler.onStatementExecuteEnter(this, sql) */
+    static class StatementExecuteMethodVisitor extends MethodVisitor {
+        public StatementExecuteMethodVisitor(int api, MethodVisitor methodVisitor) {
+            super(api, methodVisitor);
+        }
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);  // this
+            mv.visitVarInsn(Opcodes.ALOAD, 1);  // sql
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                    HANDLER_CLASS, "onStatementExecuteEnter",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /** Statement.executeQuery(String) → SinkHandler.onStatementExecuteQueryEnter(this, sql) */
+    static class StatementExecuteQueryMethodVisitor extends MethodVisitor {
+        public StatementExecuteQueryMethodVisitor(int api, MethodVisitor methodVisitor) {
+            super(api, methodVisitor);
+        }
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);  // this
+            mv.visitVarInsn(Opcodes.ALOAD, 1);  // sql
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                    HANDLER_CLASS, "onStatementExecuteQueryEnter",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /** Statement.executeUpdate(String) → SinkHandler.onStatementExecuteUpdateEnter(this, sql) */
+    static class StatementExecuteUpdateMethodVisitor extends MethodVisitor {
+        public StatementExecuteUpdateMethodVisitor(int api, MethodVisitor methodVisitor) {
+            super(api, methodVisitor);
+        }
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);  // this
+            mv.visitVarInsn(Opcodes.ALOAD, 1);  // sql
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                    HANDLER_CLASS, "onStatementExecuteUpdateEnter",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
         }
     }
 }

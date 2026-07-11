@@ -3,6 +3,7 @@ package com.iast.demo.core;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedList;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 污点上下文 + 请求上下文 —— IAST 的核心数据模型
@@ -11,8 +12,10 @@ import java.util.LinkedList;
  * 1. IdentityHashMap（O(1) 污点检测）—— 来自 A1
  * 2. LinkedList<CallChain>（完整事件序列）—— A3 新增
  *
- * RASP 无需此层：每个 Sink 独立检测，无跨方法状态
- * IAST 必须此层：Source → Propagator → Sink 共享污点状态
+ * B5 新增：跨线程污点传递
+ * - ConcurrentHashMap<Thread, TaintTransfer> 作为中转站
+ * - Thread.start() 时父线程把污点数据存入中转站
+ * - 子线程首次 Handler 调用时从中转站取回
  */
 public class TaintContext {
 
@@ -34,7 +37,7 @@ public class TaintContext {
                 }
             };
 
-    /** 防递归守卫：Handler 执行期间不再触发 Propagator 回调 */
+    /** 防递归守卫 */
     private static final ThreadLocal<Boolean> inHandler =
             new ThreadLocal<Boolean>() {
                 @Override
@@ -42,14 +45,6 @@ public class TaintContext {
                     return Boolean.FALSE;
                 }
             };
-
-    public static boolean isInHandler() {
-        return inHandler.get();
-    }
-
-    public static void setInHandler(boolean value) {
-        inHandler.set(value);
-    }
 
     /** 当前是否在 HTTP 请求上下文中 */
     private static final ThreadLocal<Boolean> inRequest =
@@ -76,6 +71,82 @@ public class TaintContext {
     /** 当前请求的 response 对象 */
     private static final ThreadLocal<Object> httpResponse =
             new ThreadLocal<Object>();
+
+    // ==================== 跨线程污点传递 ====================
+
+    /**
+     * 跨线程污点中转站
+     * key = 子线程对象, value = 父线程要传递的污点数据
+     */
+    private static final ConcurrentHashMap<Thread, TaintTransfer> transferStation =
+            new ConcurrentHashMap<Thread, TaintTransfer>();
+
+    /**
+     * 跨线程传递数据包
+     * 只传递值级污点（String → TaintTag），不传对象级（Object 引用跨线程无意义）
+     */
+    public static class TaintTransfer {
+        public final HashMap<String, TaintTag> stringTaints;
+        public final Object httpRequest;
+        public final Object httpResponse;
+
+        public TaintTransfer(HashMap<String, TaintTag> stringTaints,
+                              Object httpRequest, Object httpResponse) {
+            this.stringTaints = new HashMap<String, TaintTag>(stringTaints);
+            this.httpRequest = httpRequest;
+            this.httpResponse = httpResponse;
+        }
+    }
+
+    /** Thread.start() 时调用：把当前线程的污点数据存入中转站 */
+    public static void transferToChildThread(Thread childThread) {
+        if (!isInRequest()) return;
+        HashMap<String, TaintTag> stringTaints = taintStringMap.get();
+        if (stringTaints.isEmpty()) return;
+
+        TaintTransfer transfer = new TaintTransfer(
+                stringTaints, httpRequest.get(), httpResponse.get());
+        transferStation.put(childThread, transfer);
+        System.out.println("[IAST] 🔄 跨线程污点传递: 父线程→" + childThread.getName()
+                + ", 传递 " + stringTaints.size() + " 个值级污点");
+    }
+
+    /** 子线程首次 Handler 调用时调用：从中转站取回父线程的污点数据 */
+    public static void receiveFromParentThread() {
+        Thread current = Thread.currentThread();
+        TaintTransfer transfer = transferStation.remove(current);
+        if (transfer == null) return;
+
+        // 恢复值级污点
+        taintStringMap.get().putAll(transfer.stringTaints);
+        // 标记为在请求中
+        inRequest.set(true);
+        // 恢复 HTTP 请求对象
+        httpRequest.set(transfer.httpRequest);
+        httpResponse.set(transfer.httpResponse);
+
+        System.out.println("[IAST] 🔄 子线程接收污点: " + current.getName()
+                + ", 接收 " + transfer.stringTaints.size() + " 个值级污点");
+    }
+
+    /** 清理中转站中已结束线程的残留数据 */
+    public static void cleanupTransferStation() {
+        for (Thread t : transferStation.keySet()) {
+            if (!t.isAlive()) {
+                transferStation.remove(t);
+            }
+        }
+    }
+
+    // ==================== Handler 工具 ====================
+
+    public static boolean isInHandler() {
+        return inHandler.get();
+    }
+
+    public static void setInHandler(boolean value) {
+        inHandler.set(value);
+    }
 
     // ==================== HTTP 请求边界 ====================
 
@@ -181,6 +252,18 @@ public class TaintContext {
             }
         }
         return null;
+    }
+
+    // ==================== Sanitizer：污点净化 ====================
+
+    /** 移除对象的污点标记（Sanitizer 回调使用） */
+    public static void removeTaint(Object obj) {
+        if (isInRequest() && obj != null) {
+            taintMap.get().remove(obj);
+            if (obj instanceof String) {
+                taintStringMap.get().remove((String) obj);
+            }
+        }
     }
 
     // ==================== 调试工具 ====================

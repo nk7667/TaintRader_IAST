@@ -19,6 +19,9 @@ public class IastAgentMain {
     public static void premain(String agentArgs, Instrumentation inst) throws Exception {
         System.out.println("[IAST Agent] premain 启动, args=" + agentArgs);
 
+        // 步骤0：从 JSON 加载 Hook 规则
+        HookRuleRegistry.init();
+
         // 步骤1：appendToBootstrapClassLoaderSearch
         String jarPath = IastAgentMain.class
                 .getProtectionDomain()

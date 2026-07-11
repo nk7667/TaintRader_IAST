@@ -19,11 +19,13 @@ import java.util.Map;
 public class SinkHandler {
 
     public static void onExecEnter(Object cmd) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest()) return;
-        checkAndReport(cmd, "Runtime.exec");
+        checkAndReport(cmd, "Runtime.exec", "CommandInjection");
     }
 
     public static void onProcessBuilderStartEnter(Object processBuilder) {
+        TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || processBuilder == null) return;
 
         try {
@@ -35,7 +37,7 @@ public class SinkHandler {
                 // 优先：对象级污点检查
                 for (Object arg : commandList) {
                     if (TaintContext.isTainted(arg)) {
-                        checkAndReport(arg, "ProcessBuilder.start");
+                        checkAndReport(arg, "ProcessBuilder.start", "CommandInjection");
                         return;
                     }
                 }
@@ -45,7 +47,7 @@ public class SinkHandler {
                     if (arg instanceof String) {
                         TaintTag tag = findSubstringTaint((String) arg);
                         if (tag != null) {
-                            createReport(tag, (String) arg, "ProcessBuilder.start");
+                            createReport("CommandInjection", tag, (String) arg, "ProcessBuilder.start");
                             return;
                         }
                     }
@@ -55,7 +57,7 @@ public class SinkHandler {
                 String joined = joinCommand(commandList);
                 TaintTag tag = findSubstringTaint(joined);
                 if (tag != null) {
-                    createReport(tag, joined, "ProcessBuilder.start");
+                    createReport("CommandInjection", tag, joined, "ProcessBuilder.start");
                     return;
                 }
 
@@ -67,21 +69,49 @@ public class SinkHandler {
         }
     }
 
+    // ========================= SQL 注入 Sink =========================
+
+    public static void onStatementExecuteEnter(Object stmt, Object sql) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest()) return;
+        checkSqlInjection(stmt, sql, "Statement.execute");
+    }
+
+    public static void onStatementExecuteQueryEnter(Object stmt, Object sql) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest()) return;
+        checkSqlInjection(stmt, sql, "Statement.executeQuery");
+    }
+
+    public static void onStatementExecuteUpdateEnter(Object stmt, Object sql) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest()) return;
+        checkSqlInjection(stmt, sql, "Statement.executeUpdate");
+    }
+
+    /**
+     * SQL 注入检测：检查 sql 参数是否为污点
+     */
+    private static void checkSqlInjection(Object stmt, Object sql, String sinkMethod) {
+        if (sql == null) return;
+        checkAndReport(sql, sinkMethod, "SqlInjection");
+    }
+
     /**
      * 统一的污点检查 + 报告方法
      */
-    private static void checkAndReport(Object cmd, String sinkMethod) {
+    private static void checkAndReport(Object cmd, String sinkMethod, String vulnType) {
         if (TaintContext.isTainted(cmd)) {
             TaintTag tag = TaintContext.getTaintTag(cmd);
-            createReport(tag, cmd instanceof String ? (String) cmd : cmd.toString(), sinkMethod);
+            createReport(vulnType, tag, cmd instanceof String ? (String) cmd : cmd.toString(), sinkMethod);
         } else {
             // 回退：子串级检查
             String cmdStr = cmd instanceof String ? (String) cmd : cmd.toString();
             TaintTag tag = findSubstringTaint(cmdStr);
             if (tag != null) {
-                createReport(tag, cmdStr, sinkMethod);
+                createReport(vulnType, tag, cmdStr, sinkMethod);
             } else {
-                System.out.println("[IAST] ✅ 命令执行安全（非污点数据）: " + truncate(cmdStr, 80));
+                System.out.println("[IAST] ✅ 安全（非污点数据）: " + truncate(cmdStr, 80));
             }
         }
     }
@@ -89,9 +119,9 @@ public class SinkHandler {
     /**
      * 创建结构化漏洞报告并加入收集器
      */
-    private static void createReport(TaintTag tag, String taintedData, String sinkMethod) {
+    private static void createReport(String vulnType, TaintTag tag, String taintedData, String sinkMethod) {
         VulnerabilityReport report = new VulnerabilityReport(
-                "CommandInjection",
+                vulnType,
                 tag.getSource(),
                 tag.getPropagationPath(),
                 sinkMethod,

@@ -1,4 +1,4 @@
-﻿﻿{
+﻿﻿﻿{
   "rules": [
     {"type":"HTTP","className":"*","methodName":"service","descriptor":"javax/servlet/http/HttpServletRequest","handlerClass":"com/iast/demo/handler/HttpHandler","handlerMethod":"onServiceEnter","handlerDescriptor":"(Ljava/lang/Object;Ljava/lang/Object;)V","injectPosition":"ENTER","isStatic":false},
     {"type":"HTTP","className":"*","methodName":"service","descriptor":"javax/servlet/http/HttpServletRequest","handlerClass":"com/iast/demo/handler/HttpHandler","handlerMethod":"onServiceExit","handlerDescriptor":"()V","injectPosition":"EXIT","isStatic":false},

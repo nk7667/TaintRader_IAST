@@ -1,5 +1,6 @@
 package com.iast.demo.hook;
 
+import com.iast.demo.AgentConfig;
 import org.objectweb.asm.*;
 
 /**
@@ -21,10 +22,12 @@ public class SinkTransformer {
     private static final String RUNTIME_CLASS = "java/lang/Runtime";
     private static final String PROCESS_BUILDER_CLASS = "java/lang/ProcessBuilder";
     private static final String FILE_INPUT_STREAM_CLASS = "java/io/FileInputStream";
+    private static final String OBJECT_INPUT_STREAM_CLASS = "java/io/ObjectInputStream";
     private static final String HANDLER_CLASS = "com/iast/demo/handler/SinkHandler";
 
     public static boolean isTargetClass(String className) {
-        return RUNTIME_CLASS.equals(className) || PROCESS_BUILDER_CLASS.equals(className) || FILE_INPUT_STREAM_CLASS.equals(className);
+        return RUNTIME_CLASS.equals(className) || PROCESS_BUILDER_CLASS.equals(className)
+                || FILE_INPUT_STREAM_CLASS.equals(className) || OBJECT_INPUT_STREAM_CLASS.equals(className);
     }
 
     /**
@@ -47,6 +50,8 @@ public class SinkTransformer {
      * 排除 java/sql/Statement 接口本身
      */
     public static boolean isStatementClass(String className, byte[] classfileBuffer) {
+        if (!AgentConfig.isFeatureEnabled("sql-sink")) return false;
+        if (AgentConfig.isExcludedClass(className)) return false;
         // 排除接口和抽象类
         if ("java/sql/Statement".equals(className)) return false;
         if ("java/sql/PreparedStatement".equals(className)) return false;
@@ -73,7 +78,7 @@ public class SinkTransformer {
 
     public static byte[] transform(byte[] originalBytes) {
         ClassReader cr = new ClassReader(originalBytes);
-        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_FRAMES);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
         ClassVisitor cv = new SinkClassVisitor(Opcodes.ASM9, cw);
         cr.accept(cv, ClassReader.EXPAND_FRAMES);
         return cw.toByteArray();
@@ -137,6 +142,19 @@ public class SinkTransformer {
             if ("<init>".equals(name) && "(Ljava/lang/String;)V".equals(descriptor)) {
                 System.out.println("[IAST Agent] 找到Sink目标方法: FileInputStream.<init>(String)");
                 return new FileInputStreamCtorMethodVisitor(api, mv);
+            }
+
+            // ObjectInputStream.readObject() → Deserialization
+            if ("readObject".equals(name) && "()Ljava/lang/Object;".equals(descriptor)) {
+                System.out.println("[IAST Agent] 找到Sink目标方法: ObjectInputStream.readObject");
+                return new ReadObjectMethodVisitor(api, mv);
+            }
+
+            // ObjectInputStream.resolveClass(ObjectStreamClass) → Deserialization 黑名单
+            if ("resolveClass".equals(name)
+                    && "(Ljava/io/ObjectStreamClass;)Ljava/lang/Class;".equals(descriptor)) {
+                System.out.println("[IAST Agent] 找到Sink目标方法: ObjectInputStream.resolveClass");
+                return new ResolveClassMethodVisitor(api, mv);
             }
 
             return mv;
@@ -243,6 +261,29 @@ public class SinkTransformer {
             mv.visitVarInsn(Opcodes.ALOAD, 0);  // this (FileInputStream)
             mv.visitVarInsn(Opcodes.ALOAD, 1);  // path (String)
             mv.visitMethodInsn(Opcodes.INVOKESTATIC, HANDLER_CLASS, "onFileInputStreamCtorEnter", "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /** ObjectInputStream.readObject() → SinkHandler.onReadObjectEnter(this) */
+    static class ReadObjectMethodVisitor extends MethodVisitor {
+        public ReadObjectMethodVisitor(int api, MethodVisitor mv) { super(api, mv); }
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);  // this (ObjectInputStream)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, HANDLER_CLASS, "onReadObjectEnter", "(Ljava/lang/Object;)V", false);
+        }
+    }
+
+    /** ObjectInputStream.resolveClass(ObjectStreamClass) → SinkHandler.onResolveClassEnter(this, desc) */
+    static class ResolveClassMethodVisitor extends MethodVisitor {
+        public ResolveClassMethodVisitor(int api, MethodVisitor mv) { super(api, mv); }
+        @Override
+        public void visitCode() {
+            super.visitCode();
+            mv.visitVarInsn(Opcodes.ALOAD, 0);  // this (ObjectInputStream)
+            mv.visitVarInsn(Opcodes.ALOAD, 1);  // desc (ObjectStreamClass)
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, HANDLER_CLASS, "onResolveClassEnter", "(Ljava/lang/Object;Ljava/lang/Object;)V", false);
         }
     }
 }

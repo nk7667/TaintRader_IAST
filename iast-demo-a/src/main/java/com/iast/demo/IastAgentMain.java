@@ -1,5 +1,6 @@
 package com.iast.demo;
 
+import com.iast.demo.core.ReportUploader;
 import com.iast.demo.rule.HookRuleRegistry;
 
 import java.lang.instrument.Instrumentation;
@@ -19,7 +20,8 @@ public class IastAgentMain {
     public static void premain(String agentArgs, Instrumentation inst) throws Exception {
         System.out.println("[IAST Agent] premain 启动, args=" + agentArgs);
 
-        // 步骤0：从 JSON 加载 Hook 规则
+        // 步骤0：初始化配置并从 JSON 加载 Hook 规则
+        AgentConfig.init();
         HookRuleRegistry.init();
 
         // 步骤1：appendToBootstrapClassLoaderSearch
@@ -37,6 +39,36 @@ public class IastAgentMain {
 
         // 步骤3：对已加载的 JDK 核心类执行 retransform
         retransformLoadedClasses(inst);
+
+        // 启动远程上报
+        ReportUploader.init();
+        if (ReportUploader.isEnabled()) {
+            String appName = System.getProperty("iast.app.name", "unknown");
+            String hostname = "";
+            try {
+                hostname = java.net.InetAddress.getLocalHost().getHostName();
+            } catch (Exception ignored) {}
+            int pid = 0;
+            try {
+                String runtimeName = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
+                pid = Integer.parseInt(runtimeName.split("@")[0]);
+            } catch (Exception ignored) {}
+            ReportUploader.registerAgent(appName, hostname, pid);
+
+            // 启动心跳线程
+            Thread heartbeatThread = new Thread(() -> {
+                while (true) {
+                    try {
+                        Thread.sleep(30000);
+                        ReportUploader.sendHeartbeat();
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
+            }, "iast-heartbeat-thread");
+            heartbeatThread.setDaemon(true);
+            heartbeatThread.start();
+        }
     }
 
     public static void agentmain(String agentArgs, Instrumentation inst) throws Exception {
@@ -52,6 +84,9 @@ public class IastAgentMain {
             List<String> retransformTargets = HookRuleRegistry.getRetransformClasses();
             for (Class<?> clazz : inst.getAllLoadedClasses()) {
                 String name = clazz.getName();
+                if (!AgentConfig.shouldRetransformClass(name)) {
+                    continue;
+                }
                 if (retransformTargets.contains(name) && inst.isModifiableClass(clazz)) {
                     inst.retransformClasses(clazz);
                     System.out.println("[IAST Agent] 已对 " + name + " 执行 retransform");

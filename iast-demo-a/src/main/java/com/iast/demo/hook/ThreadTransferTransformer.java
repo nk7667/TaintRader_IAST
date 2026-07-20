@@ -1,5 +1,6 @@
 package com.iast.demo.hook;
 
+import com.iast.demo.AgentConfig;
 import org.objectweb.asm.*;
 
 /**
@@ -16,7 +17,7 @@ public class ThreadTransferTransformer {
     private static final String HANDLER_CLASS = "com/iast/demo/handler/ThreadTransferHandler";
 
     public static boolean isTargetClass(String className) {
-        return "java/lang/Thread".equals(className);
+        return AgentConfig.isFeatureEnabled("thread-transfer") && "java/lang/Thread".equals(className);
     }
 
     /**
@@ -24,7 +25,7 @@ public class ThreadTransferTransformer {
      * 注意：不包括其子类，因为 execute() 方法定义在 ThreadPoolExecutor 中
      */
     public static boolean isThreadPoolExecutorClass(String className) {
-        return "java/util/concurrent/ThreadPoolExecutor".equals(className);
+        return AgentConfig.isFeatureEnabled("thread-transfer") && "java/util/concurrent/ThreadPoolExecutor".equals(className);
     }
 
     public static byte[] transform(byte[] originalBytes) {

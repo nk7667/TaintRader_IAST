@@ -1,7 +1,10 @@
 package com.iast.demo.handler;
 
 import com.iast.demo.core.CallChain;
+import com.iast.demo.core.IastLogger;
 import com.iast.demo.core.TaintContext;
+import com.iast.demo.core.TaintTag;
+import com.iast.demo.util.AgentEarlyLog;
 
 /**
  * Propagator Handler —— 污点传播回调
@@ -11,21 +14,87 @@ import com.iast.demo.core.TaintContext;
  */
 public class PropagatorHandler {
 
+    public static void onSqlPrepareExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        System.out.println("[IAST DEBUG] onSqlPrepareExit: ENTER, inRequest=" + TaintContext.isInRequest() + ", argTainted=" + TaintContext.isTainted(arg) + ", arg=" + (arg != null ? truncateStr(arg.toString(), 80) : "null") + ", returnType=" + (returnValue != null ? returnValue.getClass().getName() : "null"));
+        if (returnValue == null || arg == null) {
+            return;
+        }
+        if (!TaintContext.isInRequest()) {
+            return;
+        }
+        if (TaintContext.isInHandler()) {
+            return;
+        }
+
+        TaintContext.setInHandler(true);
+        try {
+            if (TaintContext.isTainted(arg)) {
+                TaintContext.propagateTaint(arg, returnValue, returnValue.getClass().getSimpleName() + ".prepare(sql)");
+                addCallChain(returnValue.getClass().getSimpleName() + ".prepare", returnValue);
+                System.out.println("[IAST DEBUG] onSqlPrepareExit: taint propagated to " + returnValue.getClass().getSimpleName());
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onFileCtorExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || thisObj == null || arg == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            if (TaintContext.isTainted(arg)) {
+                TaintContext.propagateTaint(arg, thisObj, thisObj.getClass().getSimpleName() + ".<init>(arg)");
+                addCallChain(thisObj.getClass().getSimpleName() + ".<init>", thisObj);
+                System.out.println("[pt-debug-single] onFileCtorExit: PROPAGATED, argTainted=true");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    /**
+     * File.<init>(File, String) / File.<init>(String, String) EXIT 回调
+     * 检查第二个参数（child String）的 taint，传播到 File 对象
+     * PropagatorTransformer 在 EXIT 位置注入 onFileCtor2ArgExit(this, this, childString)
+     * 注意：childString 位于本地变量 slot 2（实例方法第二个参数）
+     */
+    public static void onFileCtor2ArgExit(Object returnValue, Object thisObj, Object childString) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || thisObj == null || childString == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            if (TaintContext.isTainted(childString)) {
+                TaintContext.propagateTaint(childString, thisObj, "File.<init>(2-arg)");
+                addCallChain("File.<init>(2-arg)", thisObj);
+                IastLogger.debug("[IAST] Propagator传播: File.<init>(2-arg), childTainted=true");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
     public static void onConcatExit(Object returnValue, Object thisObj, Object arg) {
         TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
 
         TaintContext.setInHandler(true);
         try {
-            boolean thisTainted = TaintContext.isTainted(thisObj);
-            boolean argTainted = TaintContext.isTainted(arg);
+            // 使用对象级检查：仅当 thisObj/arg 是同一污点对象引用时才传播，
+            // 避免参数名（如 "answer"）通过 addTaintValueOnly 进入 taintStringMap 后
+            // 被值级匹配命中，导致 StringBuilder.append(arg) 误传播到非用户数据。
+            boolean thisTainted = TaintContext.isObjectLevelTaint(thisObj);
+            boolean argTainted = TaintContext.isObjectLevelTaint(arg);
 
             if (thisTainted || argTainted) {
                 Object taintSource = thisTainted ? thisObj : arg;
                 String propagator = thisTainted ? "String.concat(this)" : "String.concat(arg)";
                 TaintContext.propagateTaint(taintSource, returnValue, propagator);
                 addCallChain("String.concat", returnValue);
-                System.out.println("[IAST] ★ Propagator传播污点: " + propagator
+                IastLogger.debug("[IAST] Propagator传播: " + propagator
                         + " → \"" + truncate(returnValue.toString(), 50) + "\"");
             }
         } finally {
@@ -39,16 +108,18 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
+            // thisObj 是 StringBuilder，非 String，isTainted ≡ isObjectLevelTaint，无需改。
+            // arg 使用对象级检查：避免参数名（如 "answer"）通过 addTaintValueOnly
+            // 仅进入 taintStringMap 后被值级匹配命中，导致误传播到非用户数据。
             boolean thisTainted = TaintContext.isTainted(thisObj);
-            boolean argTainted = TaintContext.isTainted(arg);
+            boolean argTainted = TaintContext.isObjectLevelTaint(arg);
 
             if (thisTainted || argTainted) {
                 Object taintSource = thisTainted ? thisObj : arg;
                 String propagator = thisTainted ? "StringBuilder.append(this)" : "StringBuilder.append(arg)";
                 TaintContext.propagateTaint(taintSource, returnValue, propagator);
                 addCallChain("StringBuilder.append", returnValue);
-                System.out.println("[IAST] ★ Propagator传播污点: " + propagator
-                        + " → StringBuilder@" + Integer.toHexString(System.identityHashCode(returnValue)));
+                IastLogger.debug("[IAST] Propagator传播: " + propagator);
             }
         } finally {
             TaintContext.setInHandler(false);
@@ -61,27 +132,22 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
+            // 与 StringBuilder.append 同理：arg 使用对象级检查防止值级误传播
             boolean thisTainted = TaintContext.isTainted(thisObj);
-            boolean argTainted = TaintContext.isTainted(arg);
+            boolean argTainted = TaintContext.isObjectLevelTaint(arg);
 
             if (thisTainted || argTainted) {
                 Object taintSource = thisTainted ? thisObj : arg;
                 String propagator = thisTainted ? "StringBuffer.append(this)" : "StringBuffer.append(arg)";
                 TaintContext.propagateTaint(taintSource, returnValue, propagator);
                 addCallChain("StringBuffer.append", returnValue);
-                System.out.println("[IAST] ★ Propagator传播污点: " + propagator);
+                IastLogger.debug("[IAST] Propagator传播: " + propagator);
             }
         } finally {
             TaintContext.setInHandler(false);
         }
     }
 
-    /**
-     * StringBuilder/StringBuffer.toString() —— 关键传播点
-     * 把 Builder 对象上的污点传播到最终的 String
-     *
-     * 防递归：通过 inHandler 守卫避免日志 toString() 触发二次回调
-     */
     public static void onBuilderToStringExit(Object returnValue, Object thisObj, Object arg) {
         TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null || thisObj == null) return;
@@ -92,7 +158,7 @@ public class PropagatorHandler {
                 String builderType = thisObj.getClass().getSimpleName();
                 TaintContext.propagateTaint(thisObj, returnValue, builderType + ".toString(this)");
                 addCallChain(builderType + ".toString", returnValue);
-                System.out.println("[IAST] ★ Propagator传播污点: " + builderType + ".toString(this)"
+                IastLogger.debug("[IAST] Propagator传播: " + builderType + ".toString(this)"
                         + " → \"" + truncate(returnValue.toString(), 50) + "\"");
             }
         } finally {
@@ -109,12 +175,406 @@ public class PropagatorHandler {
             if (TaintContext.isTainted(arg)) {
                 TaintContext.propagateTaint(arg, returnValue, "URLDecoder.decode(arg)");
                 addCallChain("URLDecoder.decode", returnValue);
-                System.out.println("[IAST] ★ Propagator传播污点: URLDecoder.decode(arg)"
+                IastLogger.debug("[IAST] Propagator传播: URLDecoder.decode(arg)"
                         + " → \"" + truncate(returnValue.toString(), 50) + "\"");
             }
         } finally {
             TaintContext.setInHandler(false);
         }
+    }
+
+    public static void onStringConcatFactorySimpleConcatExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromThisOrArg(
+                returnValue,
+                thisObj,
+                arg,
+                "StringConcatHelper.simpleConcat",
+                "StringConcatHelper.simpleConcat(left)",
+                "StringConcatHelper.simpleConcat(right)");
+    }
+
+    public static void onStringFormatExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromArrayOrObject(returnValue, arg, "String.format", "String.format(args)");
+    }
+
+    public static void onStringReplaceExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromThisOrArg(returnValue, thisObj, arg, "String.replace", "String.replace(this)", "String.replace(arg)");
+    }
+
+    public static void onSubstringExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromThis(returnValue, thisObj, "String.substring", "String.substring(this)");
+    }
+
+    public static void onCaseConvertExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromThis(returnValue, thisObj, "String.caseConvert", "String.caseConvert(this)");
+    }
+
+    public static void onStringValueOfExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromArrayOrObject(returnValue, arg, "String.valueOf", "String.valueOf(arg)");
+    }
+
+    public static void onTrimExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromThis(returnValue, thisObj, "String.trim", "String.trim(this)");
+    }
+
+    public static void onSplitExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            // split 返回 String[]，如果 this 被标记为污点，则数组及每个元素都标记
+            if (thisObj != null && TaintContext.isTainted(thisObj)) {
+                TaintContext.propagateTaint(thisObj, returnValue, "String.split(this)");
+                // 为数组中每个 String 元素标记污点
+                if (returnValue instanceof String[]) {
+                    String[] parts = (String[]) returnValue;
+                    for (String part : parts) {
+                        if (part != null) {
+                            TaintContext.propagateTaint(thisObj, part, "String.split(this)");
+                        }
+                    }
+                }
+                addCallChain("String.split", returnValue);
+                IastLogger.debug("[IAST] Propagator传播: String.split(this) → " + returnValue.getClass().getSimpleName());
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onNewStringFromBytesExit(Object newStringObj, Object unused, Object byteArg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || newStringObj == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            if (byteArg != null && TaintContext.isTainted(byteArg)) {
+                TaintContext.propagateTaint(byteArg, newStringObj, "new String(byte[])");
+                addCallChain("String.<init>(byte[])", newStringObj);
+                IastLogger.debug("[IAST] Propagator传播: new String(byte[]) → \""
+                        + truncate(newStringObj.toString(), 50) + "\"");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onReaderCtorExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || thisObj == null || arg == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            if (TaintContext.isTainted(arg)) {
+                TaintContext.propagateTaint(arg, thisObj, thisObj.getClass().getSimpleName() + ".<init>(arg)");
+                addCallChain(thisObj.getClass().getSimpleName() + ".<init>", thisObj);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onPathsGetExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            Object source = findTaintedStringLikeSource(arg);
+            if (source != null) {
+                TaintContext.propagateTaint(source, returnValue, "Paths.get(arg)");
+                addCallChain("Paths.get", returnValue);
+                IastLogger.debug("[IAST] Propagator传播: Paths.get(arg)"
+                        + " → \"" + truncate(returnValue.toString(), 50) + "\"");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onBase64DecodeExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            Object source = findTaintedStringLikeSource(arg);
+            if (source != null) {
+                TaintContext.propagateTaint(source, returnValue, "Base64.decode(arg)");
+                addCallChain("Base64.decode", returnValue);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onBase64EncodeExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            Object source = findTaintedSource(arg);
+            if (source != null) {
+                TaintContext.propagateTaint(source, returnValue, "Base64.encodeToString(arg)");
+                addCallChain("Base64.encodeToString", returnValue);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onStringGetBytesExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            if (thisObj != null && TaintContext.isTainted(thisObj)) {
+                TaintContext.propagateTaint(thisObj, returnValue, "String.getBytes(this)");
+                addCallChain("String.getBytes", returnValue);
+                IastLogger.debug("[IAST] Propagator传播: String.getBytes(this) → byte[]");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    /**
+     * List.add(E) EXIT 回调 — 空实现。
+     * 不传播污点到容器，依赖 IdentityHashMap 对象引用追踪：
+     * 同一 String 对象从 list 中 get 出来仍是同一引用，自动带污点。
+     * 移除容器级传播可消除 ArrayList 过度传播 FP（如 remove 后 get 到安全元素被误标污点）。
+     */
+    public static void onListAddExit(Object returnValue, Object thisObj, Object arg) {
+        // 空实现：不传播污点到容器对象
+    }
+
+    /**
+     * List.get(int) / List.remove(int) EXIT 回调 — 空实现。
+     * 不传播污点，依赖 IdentityHashMap 对象引用追踪：
+     * get 返回的如果是之前 add 的同一污点对象，IdentityHashMap 直接命中。
+     * 安全元素（如 "moresafe"）与污点对象不同引用，不会被误标。
+     */
+    public static void onListGetExit(Object returnValue, Object thisObj, Object arg) {
+        // 空实现：不传播污点，依赖对象引用级追踪
+    }
+
+    /**
+     * HashMap.put(K, V) EXIT 回调 — 空实现。
+     * 不传播污点到容器，消除 HashMap 过度传播 FP：
+     * map.put("keyA","safe"); put("keyB",param); get("keyA") 不应返回污点。
+     */
+    public static void onMapPutExit(Object returnValue, Object thisObj, Object arg) {
+        // 空实现：不传播污点到容器对象
+    }
+
+    /**
+     * HashMap.get(K) EXIT 回调 — 空实现。
+     * 不传播污点（包括 key→value 传播），消除 HashMap 过度传播 FP。
+     * 返回值如果是之前 put 的同一污点对象，IdentityHashMap 自动命中。
+     */
+    public static void onMapGetExit(Object returnValue, Object thisObj, Object arg) {
+        // 空实现：不传播污点，依赖对象引用级追踪
+    }
+
+    /**
+     * File.getAbsolutePath() / getCanonicalPath() / toPath() EXIT 回调。
+     * 将 File 对象的污点传播到返回的 String/Path。
+     */
+    public static void onFileGetPathExit(Object returnValue, Object thisObj, Object arg) {
+        propagateFromThis(returnValue, thisObj, "File.getPath", "File.getPath(this)");
+    }
+
+    public static void onCookieGetValueExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            if (thisObj != null && TaintContext.isTainted(thisObj)) {
+                TaintContext.propagateTaint(thisObj, returnValue, "Cookie.getValue()");
+                addCallChain("Cookie.getValue", returnValue);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onThingDoSomethingExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            boolean argTainted = arg != null && TaintContext.isTainted(arg);
+            boolean refEq = arg != null && returnValue == arg;
+            boolean retTainted = TaintContext.isTainted(returnValue);
+            System.out.println("[xpathi-debug] onThingDoSomethingExit: arg=" + (arg != null ? truncateStr(arg.toString(), 50) : "null")
+                + ", argTainted=" + argTainted
+                + ", refEq=" + refEq
+                + ", returnValue=" + truncateStr(returnValue.toString(), 80)
+                + ", retTainted=" + retTainted
+                + ", thisClass=" + (thisObj != null ? thisObj.getClass().getName() : "null"));
+            // 引用相等检查：仅当返回值就是输入参数本身（returnValue == arg）时才传播污点。
+            // 这能区分 "return param"（传播）和 "return safeValue"（净化），消除签名匹配导致的 FP。
+            // 若方法内部通过 param.trim() 等操作派生新对象，常规 Propagator 已处理 taint，不会丢失。
+            if (argTainted && refEq) {
+                System.out.println("[xpathi-debug] onThingDoSomethingExit: PASS ref-eq, propagating taint");
+                TaintContext.propagateTaint(arg, returnValue, "Thing.doSomething(arg)");
+                addCallChain("Thing.doSomething", returnValue);
+                IastLogger.debug("[IAST] Propagator传播: Thing.doSomething(arg)");
+            } else if (argTainted && !refEq && !retTainted) {
+                // 诊断：arg被污染但返回值不是同一引用且返回值未被标记——传播链可能在此断裂
+                System.out.println("[xpathi-debug] onThingDoSomethingExit: BREAK detected! argTainted=true but refEq=false, retTainted=false. Taint chain breaks here.");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onXPathCompileExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            boolean argTainted = arg != null && TaintContext.isTainted(arg);
+            boolean retTainted = TaintContext.isTainted(returnValue);
+            System.out.println("[xpathi-debug] onXPathCompileExit: arg=" + (arg != null ? truncateStr(arg.toString(), 80) : "null")
+                + ", argTainted=" + argTainted
+                + ", retType=" + (returnValue != null ? returnValue.getClass().getName() : "null")
+                + ", retTainted=" + retTainted
+                + ", thisClass=" + (thisObj != null ? thisObj.getClass().getName() : "null"));
+            if (argTainted) {
+                TaintContext.propagateTaint(arg, returnValue, "XPath.compile(expression)");
+                addCallChain("XPath.compile", returnValue);
+                IastLogger.debug("[IAST] Propagator传播: XPath.compile(expression) → XPathExpression");
+                System.out.println("[xpathi-debug] onXPathCompileExit: taint propagated to XPathExpression, retTaintedAfter=" + TaintContext.isTainted(returnValue));
+            } else {
+                System.out.println("[xpathi-debug] onXPathCompileExit: arg NOT tainted, skip propagation");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onToCharArrayExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            if (thisObj != null && TaintContext.isTainted(thisObj)) {
+                TaintContext.propagateTaint(thisObj, returnValue, "String.toCharArray(this)");
+                addCallChain("String.toCharArray", returnValue);
+                IastLogger.debug("[IAST] Propagator传播: String.toCharArray(this) → char[]");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    public static void onEnumerationNextExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            if (thisObj != null && TaintContext.isTainted(thisObj)) {
+                TaintContext.propagateTaint(thisObj, returnValue, "Enumeration.nextElement()");
+                addCallChain("Enumeration.nextElement", returnValue);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    private static void propagateFromThis(Object returnValue, Object thisObj, String methodName, String propagator) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null || thisObj == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            if (TaintContext.isTainted(thisObj)) {
+                TaintContext.propagateTaint(thisObj, returnValue, propagator);
+                addCallChain(methodName, returnValue);
+                IastLogger.debug("[IAST] Propagator传播: " + propagator);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    private static void propagateFromThisOrArg(Object returnValue, Object thisObj, Object arg,
+                                               String methodName, String thisPropagator, String argPropagator) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            // 使用对象级检查：避免参数名通过 taintStringMap 值级匹配误传播
+            boolean thisTainted = TaintContext.isObjectLevelTaint(thisObj);
+            boolean argTainted = TaintContext.isObjectLevelTaint(arg);
+            if (thisTainted || argTainted) {
+                Object source = thisTainted ? thisObj : arg;
+                String propagator = thisTainted ? thisPropagator : argPropagator;
+                TaintContext.propagateTaint(source, returnValue, propagator);
+                addCallChain(methodName, returnValue);
+                IastLogger.debug("[IAST] Propagator传播: " + propagator);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    private static void propagateFromArrayOrObject(Object returnValue, Object arg,
+                                                   String methodName, String propagator) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null || arg == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            Object source = findTaintedSource(arg);
+            if (source != null) {
+                TaintContext.propagateTaint(source, returnValue, propagator);
+                addCallChain(methodName, returnValue);
+                IastLogger.debug("[IAST] Propagator传播: " + propagator);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    private static Object findTaintedSource(Object arg) {
+        if (TaintContext.isTainted(arg)) {
+            return arg;
+        }
+        if (arg instanceof Object[]) {
+            Object[] arr = (Object[]) arg;
+            for (Object item : arr) {
+                if (TaintContext.isTainted(item)) {
+                    return item;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Object findTaintedStringLikeSource(Object arg) {
+        if (arg == null) return null;
+        if (TaintContext.isTainted(arg)) {
+            return arg;
+        }
+        if (arg instanceof String) {
+            String argStr = (String) arg;
+            java.util.Map<String, com.iast.demo.core.TaintTag> valueMap = TaintContext.getTaintStringMap();
+            if (valueMap.containsKey(argStr)) {
+                return arg;
+            }
+            if (argStr.length() >= 3) {
+                for (java.util.Map.Entry<String, com.iast.demo.core.TaintTag> entry : valueMap.entrySet()) {
+                    String taintedValue = entry.getKey();
+                    if (taintedValue != null && taintedValue.length() >= 3 && argStr.contains(taintedValue)) {
+                        return arg;
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     private static void addCallChain(String methodName, Object returnValue) {
@@ -126,6 +586,11 @@ public class PropagatorHandler {
     }
 
     private static String truncate(String s, int maxLen) {
+        if (s == null) return "null";
+        return s.length() <= maxLen ? s : s.substring(0, maxLen) + "...";
+    }
+
+    private static String truncateStr(String s, int maxLen) {
         if (s == null) return "null";
         return s.length() <= maxLen ? s : s.substring(0, maxLen) + "...";
     }

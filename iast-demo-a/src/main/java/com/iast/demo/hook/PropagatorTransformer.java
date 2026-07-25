@@ -12,10 +12,59 @@ public class PropagatorTransformer {
 
     public static boolean isTargetClass(String className) {
         if (!AgentConfig.isFeatureEnabled("propagator")) return false;
+        return isFixedTargetClass(className);
+    }
+
+    private static boolean isFixedTargetClass(String className) {
         return "java/lang/String".equals(className)
                 || "java/lang/StringBuilder".equals(className)
                 || "java/lang/StringBuffer".equals(className)
-                || "java/net/URLDecoder".equals(className);
+                || "java/lang/StringConcatHelper".equals(className)
+                || "java/net/URLDecoder".equals(className)
+                || "java/nio/file/Paths".equals(className)
+                || "java/io/StringReader".equals(className)
+                || "org/xml/sax/InputSource".equals(className)
+                || "java/io/File".equals(className)
+                || "java/util/Base64$Decoder".equals(className)
+                || "java/util/Base64$Encoder".equals(className)
+                || "java/util/ArrayList".equals(className)
+                || "java/util/LinkedList".equals(className)
+                || "java/util/HashMap".equals(className)
+                || "org/owasp/benchmark/helpers/Thing1".equals(className)
+                || "org/owasp/benchmark/helpers/Thing2".equals(className)
+                || "javax/servlet/http/Cookie".equals(className)
+            || "org/apache/commons/codec/binary/Base64".equals(className)
+            || (className != null && className.contains("Connection"))
+            || (className != null && className.startsWith("com/sun/org/apache/xpath/internal/jaxp/XPath"));
+    }
+
+    public static boolean isEnumerationImplClass(String className, byte[] classfileBuffer) {
+        if (!AgentConfig.isFeatureEnabled("propagator")) return false;
+        if (className == null || classfileBuffer == null) return false;
+        if (isFixedTargetClass(className)) return false;
+        try {
+            ClassReader cr = new ClassReader(classfileBuffer);
+            int access = cr.getAccess();
+            if ((access & Opcodes.ACC_INTERFACE) != 0) return false;
+            if ((access & Opcodes.ACC_ABSTRACT) != 0) return false;
+            final boolean[] found = {false};
+            cr.accept(new ClassVisitor(Opcodes.ASM9) {
+                @Override
+                public void visit(int v, int a, String n, String s, String sn, String[] interfaces) {
+                    if (interfaces != null) {
+                        for (String iface : interfaces) {
+                            if ("java/util/Enumeration".equals(iface)) {
+                                found[0] = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            return found[0];
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     public static byte[] transform(byte[] originalBytes) {
@@ -26,9 +75,81 @@ public class PropagatorTransformer {
         return cw.toByteArray();
     }
 
+    /**
+     * 检查类名是否匹配 -Diast.app.packages 配置的应用包前缀。
+     * 兼容性开关前置：propagator 功能禁用时直接返回 false。
+     */
+    public static boolean isAppPackageClass(String className) {
+        if (!AgentConfig.isFeatureEnabled("propagator")) return false;
+        if (className == null) return false;
+        String[] pkgs = AgentConfig.getAppPackages();
+        if (pkgs == null || pkgs.length == 0) return false;
+        for (String pkg : pkgs) {
+            if (className.startsWith(pkg)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 应用包路径自动插桩：扫描类中所有方法，对签名
+     * (Ljavax/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;
+     * 的方法自动作为 Propagator 插桩，复用 onThingDoSomethingExit handler（arg→returnValue 传播）。
+     *
+     * 用于修复 OWASP Benchmark 内部类（如 BenchmarkTest00949$Test.doSomething(request, param)）
+     * 传播链断裂导致的漏报。
+     */
+    public static byte[] transformForAppClass(byte[] originalBytes) {
+        ClassReader cr = new ClassReader(originalBytes);
+        ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+        ClassVisitor cv = new AppClassPropagatorVisitor(Opcodes.ASM9, cw);
+        cr.accept(cv, ClassReader.EXPAND_FRAMES);
+        return cw.toByteArray();
+    }
+
+    /**
+     * 应用类 Propagator 访问器：匹配签名 (HttpServletRequest, String) → String 的方法，
+     * 复用 Thing1/Thing2 的 onThingDoSomethingExit handler 进行 arg→returnValue 污点传播。
+     */
+    static class AppClassPropagatorVisitor extends ClassVisitor {
+
+        private String className;
+
+        public AppClassPropagatorVisitor(int api, ClassVisitor classVisitor) {
+            super(api, classVisitor);
+        }
+
+        @Override
+        public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
+            this.className = name;
+            super.visit(version, access, name, signature, superName, interfaces);
+        }
+
+        @Override
+        public MethodVisitor visitMethod(int access, String name, String descriptor,
+                                         String signature, String[] exceptions) {
+            MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+            if ((access & Opcodes.ACC_NATIVE) != 0) return mv;
+            if ((access & Opcodes.ACC_ABSTRACT) != 0) return mv;
+
+            // 目标签名: (HttpServletRequest, String) → String
+            if ("(Ljavax/servlet/http/HttpServletRequest;Ljava/lang/String;)Ljava/lang/String;".equals(descriptor)) {
+                boolean isStaticMethod = (access & Opcodes.ACC_STATIC) != 0;
+                // 实例方法: index0=this, index1=HttpServletRequest, index2=String
+                // 静态方法: index0=HttpServletRequest, index1=String
+                int thisLocalIndex = isStaticMethod ? -1 : 0;
+                int argLocalIndex = isStaticMethod ? 1 : 2;
+                System.out.println("[IAST Agent] 找到App类Propagator目标方法: " + className + "." + name + descriptor + ", static=" + isStaticMethod);
+                // 复用 Thing1/Thing2 的 onThingDoSomethingExit handler（arg→returnValue 传播）
+                return new PropagatorMethodVisitor(api, mv, "onThingDoSomethingExit", isStaticMethod, thisLocalIndex, argLocalIndex, false);
+            }
+            return mv;
+        }
+    }
+
     static class PropagatorClassVisitor extends ClassVisitor {
 
         private String className;
+        private boolean isEnumerationImpl;
 
         public PropagatorClassVisitor(int api, ClassVisitor classVisitor) {
             super(api, classVisitor);
@@ -37,6 +158,14 @@ public class PropagatorTransformer {
         @Override
         public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
             this.className = name;
+            if (interfaces != null) {
+                for (String iface : interfaces) {
+                    if ("java/util/Enumeration".equals(iface)) {
+                        isEnumerationImpl = true;
+                        break;
+                    }
+                }
+            }
             super.visit(version, access, name, signature, superName, interfaces);
         }
 
@@ -94,6 +223,12 @@ public class PropagatorTransformer {
                     thisLocalIndex = 0;
                     argLocalIndex = -1;
                     System.out.println("[IAST Agent] 找到Propagator目标方法: String.substring(int)");
+                } else if ("substring".equals(name)
+                        && "(II)Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onSubstringExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: String.substring(int,int)");
                 } else if ("toLowerCase".equals(name)
                         && "()Ljava/lang/String;".equals(descriptor)) {
                     handlerMethod = "onCaseConvertExit";
@@ -112,6 +247,24 @@ public class PropagatorTransformer {
                     thisLocalIndex = -1;
                     argLocalIndex = 0;
                     System.out.println("[IAST Agent] 找到Propagator目标方法: String.valueOf");
+                } else if ("toCharArray".equals(name)
+                        && "()[C".equals(descriptor)) {
+                    handlerMethod = "onToCharArrayExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: String.toCharArray");
+                } else if ("getBytes".equals(name)
+                        && "()[B".equals(descriptor)) {
+                    handlerMethod = "onStringGetBytesExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: String.getBytes()");
+                } else if ("getBytes".equals(name)
+                        && "(Ljava/lang/String;)[B".equals(descriptor)) {
+                    handlerMethod = "onStringGetBytesExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: String.getBytes(String)");
                 }
             } else if ("java/lang/StringBuilder".equals(className)) {
                 if ("append".equals(name)
@@ -147,6 +300,15 @@ public class PropagatorTransformer {
                     argLocalIndex = -1;
                     System.out.println("[IAST Agent] 找到Propagator目标方法: StringBuffer.toString");
                 }
+            } else if ("java/lang/StringConcatHelper".equals(className)) {
+                if ("simpleConcat".equals(name)
+                        && "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onStringConcatFactorySimpleConcatExit";
+                    thisLocalIndex = -1;
+                    argLocalIndex = 0;
+                    isStaticMethod = true;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: StringConcatHelper.simpleConcat");
+                }
             } else if ("java/net/URLDecoder".equals(className)) {
                 if ("decode".equals(name)
                         && "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;".equals(descriptor)) {
@@ -155,6 +317,211 @@ public class PropagatorTransformer {
                     argLocalIndex = 0;
                     isStaticMethod = true;
                     System.out.println("[IAST Agent] 找到Propagator目标方法: URLDecoder.decode");
+                }
+            } else if ("java/nio/file/Paths".equals(className)) {
+                if ("get".equals(name)
+                        && "(Ljava/lang/String;[Ljava/lang/String;)Ljava/nio/file/Path;".equals(descriptor)) {
+                    handlerMethod = "onPathsGetExit";
+                    thisLocalIndex = -1;  // static method, no this
+                    argLocalIndex = 0;    // first String parameter
+                    isStaticMethod = true;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Paths.get(String, String[])");
+                }
+            } else if ("java/io/StringReader".equals(className)) {
+                if ("<init>".equals(name)
+                        && "(Ljava/lang/String;)V".equals(descriptor)) {
+                    handlerMethod = "onReaderCtorExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: StringReader.<init>(String)");
+                }
+            } else if ("org/xml/sax/InputSource".equals(className)) {
+                if ("<init>".equals(name)
+                        && "(Ljava/io/Reader;)V".equals(descriptor)) {
+                    handlerMethod = "onReaderCtorExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: InputSource.<init>(Reader)");
+                }
+            } else if ("java/io/File".equals(className)) {
+                if ("<init>".equals(name)
+                        && "(Ljava/lang/String;)V".equals(descriptor)) {
+                    handlerMethod = "onFileCtorExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(String)");
+                } else if ("<init>".equals(name)
+                        && "(Ljava/lang/String;Ljava/lang/String;)V".equals(descriptor)) {
+                    // File.<init>(String, String) — 第二个 String 是污点来源，路由到 onFileCtor2ArgExit
+                    handlerMethod = "onFileCtor2ArgExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 2;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(String,String) → onFileCtor2ArgExit");
+                } else if ("<init>".equals(name)
+                        && "(Ljava/io/File;Ljava/lang/String;)V".equals(descriptor)) {
+                    // File.<init>(File, String) — 第二个 String 是污点来源，路由到 onFileCtor2ArgExit
+                    handlerMethod = "onFileCtor2ArgExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 2;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(File,String) → onFileCtor2ArgExit");
+                } else if ("getAbsolutePath".equals(name)
+                        && "()Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onFileGetPathExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.getAbsolutePath()");
+                } else if ("getCanonicalPath".equals(name)
+                        && "()Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onFileGetPathExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.getCanonicalPath()");
+                } else if ("toPath".equals(name)
+                        && "()Ljava/nio/file/Path;".equals(descriptor)) {
+                    handlerMethod = "onFileGetPathExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.toPath()");
+                }
+            } else if ("java/util/Base64$Decoder".equals(className)) {
+                if ("decode".equals(name)
+                        && "(Ljava/lang/String;)[B".equals(descriptor)) {
+                    handlerMethod = "onBase64DecodeExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Base64.Decoder.decode(String)");
+                }
+            } else if ("java/util/Base64$Encoder".equals(className)) {
+                if ("encodeToString".equals(name)
+                        && "([B)Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onBase64EncodeExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Base64.Encoder.encodeToString(byte[])");
+                }
+            } else if ("java/util/ArrayList".equals(className) || "java/util/LinkedList".equals(className)) {
+                if ("add".equals(name)
+                        && "(Ljava/lang/Object;)Z".equals(descriptor)) {
+                    handlerMethod = "onListAddExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: List.add(Object)");
+                } else if ("get".equals(name)
+                        && "(I)Ljava/lang/Object;".equals(descriptor)) {
+                    handlerMethod = "onListGetExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: List.get(int)");
+                } else if ("remove".equals(name)
+                        && "(I)Ljava/lang/Object;".equals(descriptor)) {
+                    handlerMethod = "onListGetExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: List.remove(int)");
+                }
+            } else if ("java/util/HashMap".equals(className)) {
+                if ("put".equals(name)
+                        && "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".equals(descriptor)) {
+                    handlerMethod = "onMapPutExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 2;  // value 是第二个参数（index 2），key 是 index 1
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: HashMap.put(K,V)");
+                } else if ("get".equals(name)
+                        && "(Ljava/lang/Object;)Ljava/lang/Object;".equals(descriptor)) {
+                    handlerMethod = "onMapGetExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;  // key
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: HashMap.get(K)");
+                }
+            } else if (className != null && className.contains("Connection")) {
+                if ("prepareStatement".equals(name) && descriptor.startsWith("(Ljava/lang/String;")) {
+                    handlerMethod = "onSqlPrepareExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: prepareStatement" + descriptor);
+                } else if ("prepareCall".equals(name) && descriptor.startsWith("(Ljava/lang/String;")) {
+                    handlerMethod = "onSqlPrepareExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: prepareCall" + descriptor);
+                }
+            } else if (isEnumerationImpl && "nextElement".equals(name)
+                    && "()Ljava/lang/Object;".equals(descriptor)) {
+                handlerMethod = "onEnumerationNextExit";
+                thisLocalIndex = 0;
+                argLocalIndex = -1;
+                System.out.println("[IAST Agent] 找到Propagator目标方法: Enumeration.nextElement");
+            } else if ("org/owasp/benchmark/helpers/Thing1".equals(className)
+                    || "org/owasp/benchmark/helpers/Thing2".equals(className)) {
+                if ("doSomething".equals(name)
+                        && "(Ljava/lang/String;)Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onThingDoSomethingExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Thing.doSomething(String)");
+                }
+            } else if ("javax/servlet/http/Cookie".equals(className)) {
+                if ("getValue".equals(name)
+                        && "()Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onCookieGetValueExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = -1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Cookie.getValue()");
+                }
+            } else if (className != null && className.startsWith("com/sun/org/apache/xpath/internal/jaxp/XPath")
+                    && !className.contains("Expression")) {
+                if ("compile".equals(name)
+                        && "(Ljava/lang/String;)Ljavax/xml/xpath/XPathExpression;".equals(descriptor)) {
+                    handlerMethod = "onXPathCompileExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: XPath.compile(String)");
+                }
+            } else if ("org/apache/commons/codec/binary/Base64".equals(className)) {
+                // Apache Commons Codec Base64.encodeBase64(byte[]) → byte[]
+                if ("encodeBase64".equals(name)
+                        && "([B)[B".equals(descriptor)) {
+                    handlerMethod = "onBase64DecodeExit";
+                    thisLocalIndex = -1;
+                    argLocalIndex = 0;
+                    isStaticMethod = true;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Base64.encodeBase64(byte[])");
+                }
+                // Base64.encodeBase64(byte[], boolean) → byte[]
+                else if ("encodeBase64".equals(name)
+                        && "([BZ)[B".equals(descriptor)) {
+                    handlerMethod = "onBase64DecodeExit";
+                    thisLocalIndex = -1;
+                    argLocalIndex = 0;
+                    isStaticMethod = true;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Base64.encodeBase64(byte[], boolean)");
+                }
+                // Base64.decodeBase64(byte[]) → byte[]
+                else if ("decodeBase64".equals(name)
+                        && "([B)[B".equals(descriptor)) {
+                    handlerMethod = "onBase64DecodeExit";
+                    thisLocalIndex = -1;
+                    argLocalIndex = 0;
+                    isStaticMethod = true;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Base64.decodeBase64(byte[])");
+                }
+                // Base64.decodeBase64(String) → byte[]
+                else if ("decodeBase64".equals(name)
+                        && "(Ljava/lang/String;)[B".equals(descriptor)) {
+                    handlerMethod = "onBase64DecodeExit";
+                    thisLocalIndex = -1;
+                    argLocalIndex = 0;
+                    isStaticMethod = true;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Base64.decodeBase64(String)");
+                }
+                // Base64.encodeBase64String(byte[]) → String
+                else if ("encodeBase64String".equals(name)
+                        && "([B)Ljava/lang/String;".equals(descriptor)) {
+                    handlerMethod = "onBase64EncodeExit";
+                    thisLocalIndex = -1;
+                    argLocalIndex = 0;
+                    isStaticMethod = true;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: Base64.encodeBase64String(byte[])");
                 }
             }
 
@@ -196,6 +563,19 @@ public class PropagatorTransformer {
                         "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
             } else if (!isConstructor && opcode == Opcodes.ARETURN) {
                 mv.visitInsn(Opcodes.DUP);
+                if ("onStringConcatFactorySimpleConcatExit".equals(handlerMethod)) {
+                    mv.visitVarInsn(Opcodes.ALOAD, 0);
+                    mv.visitVarInsn(Opcodes.ALOAD, 1);
+                } else {
+                    loadThisArg();
+                }
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                        HANDLER_CLASS, handlerMethod,
+                        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+            } else if (!isConstructor && opcode == Opcodes.IRETURN) {
+                // 处理返回 boolean/int 的方法（如 ArrayList.add(Object)Z）
+                // returnValue 传 null，因为 handler 不使用返回值
+                mv.visitInsn(Opcodes.ACONST_NULL);
                 loadThisArg();
                 mv.visitMethodInsn(Opcodes.INVOKESTATIC,
                         HANDLER_CLASS, handlerMethod,

@@ -45,8 +45,12 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            if (TaintContext.isTainted(arg)) {
-                TaintContext.propagateTaint(arg, thisObj, thisObj.getClass().getSimpleName() + ".<init>(arg)");
+            // 使用对象级检查 + forcePropagateTaint：
+            // File.<init>(String/URI) 构造新 File 对象，其 toString() 可能与 taintStringMap 中的值相同，
+            // 导致 propagateTaint 的 !isTainted(target) 检查跳过传播，File 对象未加入 taintMap。
+            // 修复 BenchmarkTest02560 等 FN（File 对象污点未传播到 FileInputStream Sink）。
+            if (TaintContext.isObjectLevelTaint(arg)) {
+                TaintContext.forcePropagateTaint(arg, thisObj, thisObj.getClass().getSimpleName() + ".<init>(arg)");
                 addCallChain(thisObj.getClass().getSimpleName() + ".<init>", thisObj);
             }
         } finally {
@@ -67,15 +71,14 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            boolean argTainted = TaintContext.isTainted(arg);
-            boolean argObjLevel = TaintContext.isObjectLevelTaint(arg);
+            // 使用对象级检查 + forcePropagateTaint（同 onFileCtorExit 理由）
+            boolean argTainted = TaintContext.isObjectLevelTaint(arg);
             // 诊断日志：定位 URI 构造函数污点传播断裂点
             System.out.println("[pt-debug] URI.<init>: arg=" + truncateStr(arg.toString(), 60)
-                + ", argTainted=" + argTainted
-                + ", argObjLevel=" + argObjLevel
+                + ", argObjLevel=" + argTainted
                 + ", argClass=" + arg.getClass().getName());
             if (argTainted) {
-                TaintContext.propagateTaint(arg, thisObj, "URI.<init>(arg)");
+                TaintContext.forcePropagateTaint(arg, thisObj, "URI.<init>(arg)");
                 addCallChain("URI.<init>", thisObj);
             }
         } finally {
@@ -95,8 +98,9 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            if (TaintContext.isTainted(childString)) {
-                TaintContext.propagateTaint(childString, thisObj, "File.<init>(2-arg)");
+            // 使用对象级检查 + forcePropagateTaint（同 onFileCtorExit 理由）
+            if (TaintContext.isObjectLevelTaint(childString)) {
+                TaintContext.forcePropagateTaint(childString, thisObj, "File.<init>(2-arg)");
                 addCallChain("File.<init>(2-arg)", thisObj);
                 IastLogger.debug("[IAST] Propagator传播: File.<init>(2-arg), childTainted=true");
             }
@@ -190,9 +194,13 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            if (TaintContext.isTainted(thisObj)) {
+            // 使用对象级检查 + forcePropagateTaint：
+            // StringBuilder.toString 返回新 String 对象，其值可能与 taintStringMap 中的值相同，
+            // 导致 propagateTaint 的 !isTainted(target) 检查跳过传播，fileName 未加入 taintMap。
+            // 修复 BenchmarkTest02560 等 FN（fileName 污点未传播到 File.<init> Propagator）。
+            if (TaintContext.isObjectLevelTaint(thisObj)) {
                 String builderType = thisObj.getClass().getSimpleName();
-                TaintContext.propagateTaint(thisObj, returnValue, builderType + ".toString(this)");
+                TaintContext.forcePropagateTaint(thisObj, returnValue, builderType + ".toString(this)");
                 addCallChain(builderType + ".toString", returnValue);
                 IastLogger.debug("[IAST] Propagator传播: " + builderType + ".toString(this)"
                         + " → \"" + truncate(returnValue.toString(), 50) + "\"");
@@ -208,8 +216,12 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            if (TaintContext.isTainted(arg)) {
-                TaintContext.propagateTaint(arg, returnValue, "URLDecoder.decode(arg)");
+            // 使用对象级检查 + forcePropagateTaint：
+            // URLDecoder.decode 返回新 String 对象，其值可能与 taintStringMap 中的值相同，
+            // 导致 propagateTaint 的 !isTainted(target) 检查跳过传播，returnValue 未加入 taintMap。
+            // 修复 BenchmarkTest02560/02561/02562/02564/02565/02567/02569 等 FN。
+            if (TaintContext.isObjectLevelTaint(arg)) {
+                TaintContext.forcePropagateTaint(arg, returnValue, "URLDecoder.decode(arg)");
                 addCallChain("URLDecoder.decode", returnValue);
                 IastLogger.debug("[IAST] Propagator传播: URLDecoder.decode(arg)"
                         + " → \"" + truncate(returnValue.toString(), 50) + "\"");
@@ -500,7 +512,13 @@ public class PropagatorHandler {
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
         TaintContext.setInHandler(true);
         try {
-            boolean argTainted = arg != null && TaintContext.isTainted(arg);
+            // 使用对象级检查 + forcePropagateTaint：
+            // App 类 doSomething 返回 param 时（refEq=true），param 可能因前序 Propagator
+            //（如 URLDecoder.decode）的值级匹配而未加入 taintMap，导致 isObjectLevelTaint(arg)=false。
+            // 但如果 arg 是对象级污点，使用 forcePropagateTaint 确保 returnValue 加入 taintMap，
+            // 绕过 propagateTaint 的 !isTainted(target) 检查。
+            // 修复 BenchmarkTest02560/02561/02562/02564/02565/02567/02569 等 FN。
+            boolean argTainted = arg != null && TaintContext.isObjectLevelTaint(arg);
             boolean refEq = arg != null && returnValue == arg;
             // 诊断日志：确认 onAppClassPropagatorExit 实际触发
             System.out.println("[pt-debug] onAppClassPropagatorExit: thisClass="
@@ -509,7 +527,7 @@ public class PropagatorHandler {
                 + ", refEq=" + refEq
                 + ", ret=" + truncateStr(returnValue.toString(), 40));
             if (argTainted && refEq) {
-                TaintContext.propagateTaint(arg, returnValue, "AppClass.doSomething(arg)");
+                TaintContext.forcePropagateTaint(arg, returnValue, "AppClass.doSomething(arg)");
                 addCallChain("AppClass.doSomething", returnValue);
                 IastLogger.debug("[IAST] Propagator传播: AppClass.doSomething(arg)");
             }
@@ -578,8 +596,12 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            if (TaintContext.isTainted(thisObj)) {
-                TaintContext.propagateTaint(thisObj, returnValue, propagator);
+            // 使用对象级检查 + forcePropagateTaint：
+            // substring/trim/toLowerCase 等返回新 String 对象，其值可能与 taintStringMap 中的值相同，
+            // 导致 propagateTaint 的 !isTainted(target) 检查跳过传播，returnValue 未加入 taintMap。
+            // 修复 BenchmarkTest02560 等 FN（queryString.substring 链路）。
+            if (TaintContext.isObjectLevelTaint(thisObj)) {
+                TaintContext.forcePropagateTaint(thisObj, returnValue, propagator);
                 addCallChain(methodName, returnValue);
                 IastLogger.debug("[IAST] Propagator传播: " + propagator);
             }
@@ -595,13 +617,16 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            // 使用对象级检查：避免参数名通过 taintStringMap 值级匹配误传播
+            // 使用对象级检查 + forcePropagateTaint：
+            // concat/replace/StringBuilder.append 等返回新 String/StringBuilder 对象，
+            // 其值可能与 taintStringMap 中的值相同，导致 propagateTaint 的 !isTainted(target) 检查跳过传播。
+            // 使用 forcePropagateTaint 确保 returnValue 加入 taintMap。
             boolean thisTainted = TaintContext.isObjectLevelTaint(thisObj);
             boolean argTainted = TaintContext.isObjectLevelTaint(arg);
             if (thisTainted || argTainted) {
                 Object source = thisTainted ? thisObj : arg;
                 String propagator = thisTainted ? thisPropagator : argPropagator;
-                TaintContext.propagateTaint(source, returnValue, propagator);
+                TaintContext.forcePropagateTaint(source, returnValue, propagator);
                 addCallChain(methodName, returnValue);
                 IastLogger.debug("[IAST] Propagator传播: " + propagator);
             }

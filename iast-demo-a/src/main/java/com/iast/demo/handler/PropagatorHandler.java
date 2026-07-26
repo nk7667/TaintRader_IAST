@@ -467,6 +467,13 @@ public class PropagatorHandler {
         TaintContext.setInHandler(true);
         try {
             boolean argTainted = arg != null && TaintContext.isTainted(arg);
+            // 诊断日志：确认 onThingDoSomethingExit 实际触发的 thisObj 类名
+            // 预期仅 Thing1/Thing2 触发；若 Test 等内部类触发，说明 PropagatorTransformer 路由错误
+            System.out.println("[pt-debug] onThingDoSomethingExit: thisClass="
+                + (thisObj != null ? thisObj.getClass().getName() : "static")
+                + ", argTainted=" + argTainted
+                + ", refEq=" + (arg != null && returnValue == arg)
+                + ", ret=" + truncateStr(returnValue.toString(), 40));
             // Thing1/Thing2.doSomething 专用 Propagator（非 App 类）：
             // Thing2 返回 new StringBuilder(i).toString()，是新对象而非 arg 引用，
             // 使用 forcePropagateTaint 绕过 !isTainted(target) 检查，确保 returnValue 加入 taintMap。
@@ -495,6 +502,12 @@ public class PropagatorHandler {
         try {
             boolean argTainted = arg != null && TaintContext.isTainted(arg);
             boolean refEq = arg != null && returnValue == arg;
+            // 诊断日志：确认 onAppClassPropagatorExit 实际触发
+            System.out.println("[pt-debug] onAppClassPropagatorExit: thisClass="
+                + (thisObj != null ? thisObj.getClass().getName() : "static")
+                + ", argTainted=" + argTainted
+                + ", refEq=" + refEq
+                + ", ret=" + truncateStr(returnValue.toString(), 40));
             if (argTainted && refEq) {
                 TaintContext.propagateTaint(arg, returnValue, "AppClass.doSomething(arg)");
                 addCallChain("AppClass.doSomething", returnValue);

@@ -478,18 +478,21 @@ public class PropagatorHandler {
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
         TaintContext.setInHandler(true);
         try {
-            boolean argTainted = arg != null && TaintContext.isTainted(arg);
-            // 诊断日志：确认 onThingDoSomethingExit 实际触发的 thisObj 类名
-            // 预期仅 Thing1/Thing2 触发；若 Test 等内部类触发，说明 PropagatorTransformer 路由错误
+            // 使用对象级检查（仅 taintMap）替代 isTainted（含值级 taintStringMap）：
+            // isTainted 会因 taintStringMap 值级匹配命中字符串常量池中的字面量（如 "barbarians_at_the_gate"、
+            // "This_should_always_happen"），导致 Thing.doSomething(常量字面量) 误传播污点到 returnValue，
+            // 进而触发 84 例 FP（A 类永真条件返回常量 + C 类长链后反射调用入参为常量）。
+            // isObjectLevelTaint 仅检查对象引用，常量字面量未被 forcePropagateTaint 直接加入 taintMap，
+            // 不会误判。Thing1/Thing2 真实污点入参仍能通过对象级检查触发 forcePropagateTaint，
+            // 9 例 FN 修复（00624/00788/01029/01033/01236/01408/01572/02378/02559）保持有效。
+            boolean argTainted = arg != null && TaintContext.isObjectLevelTaint(arg);
+            boolean refEq = arg != null && returnValue == arg;
+            // 诊断日志：保留以验证 FP 消除效果
             System.out.println("[pt-debug] onThingDoSomethingExit: thisClass="
                 + (thisObj != null ? thisObj.getClass().getName() : "static")
-                + ", argTainted=" + argTainted
-                + ", refEq=" + (arg != null && returnValue == arg)
+                + ", argObjLevel=" + argTainted
+                + ", refEq=" + refEq
                 + ", ret=" + truncateStr(returnValue.toString(), 40));
-            // Thing1/Thing2.doSomething 专用 Propagator（非 App 类）：
-            // Thing2 返回 new StringBuilder(i).toString()，是新对象而非 arg 引用，
-            // 使用 forcePropagateTaint 绕过 !isTainted(target) 检查，确保 returnValue 加入 taintMap。
-            // 修复 9 例 FN（00624/00788/01029/01033/01236/01408/01572/02378/02559）。
             if (argTainted) {
                 TaintContext.forcePropagateTaint(arg, returnValue, "Thing.doSomething(arg)");
                 addCallChain("Thing.doSomething", returnValue);

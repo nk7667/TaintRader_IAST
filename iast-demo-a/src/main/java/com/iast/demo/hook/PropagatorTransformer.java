@@ -25,6 +25,7 @@ public class PropagatorTransformer {
                 || "java/io/StringReader".equals(className)
                 || "org/xml/sax/InputSource".equals(className)
                 || "java/io/File".equals(className)
+                || "java/net/URI".equals(className)
                 || "java/util/Base64$Decoder".equals(className)
                 || "java/util/Base64$Encoder".equals(className)
                 || "java/util/ArrayList".equals(className)
@@ -350,6 +351,21 @@ public class PropagatorTransformer {
                     thisLocalIndex = 0;
                     argLocalIndex = 1;
                     System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(String)");
+                } else if ("<init>".equals(name)
+                        && ("(Ljava/lang/String;Ljava/lang/String;)V".equals(descriptor)
+                            || "(Ljava/io/File;Ljava/lang/String;)V".equals(descriptor))) {
+                    // 双参数 File 构造函数：同时检查 slot 1 (parent) 和 slot 2 (child)
+                    // 参数布局: slot 0=this, slot 1=parent (String/File), slot 2=child (String)
+                    // 修复 BenchmarkTest00011/00061/00526/00527/00623/00698/00950 等漏报：
+                    // 污点在 slot 1 (parent) 时，原 Propagator 只检查 slot 2 (child) 导致漏报
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(2-arg) " + descriptor);
+                    return new FileCtor2ArgPropagatorMethodVisitor(api, mv);
+                } else if ("<init>".equals(name)
+                        && "(Ljava/net/URI;)V".equals(descriptor)) {
+                    // File.<init>(URI): 检查 URI 对象的污点，传播到 File 对象
+                    // 修复 BenchmarkTest00218/00453/00528/00952 等漏报
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(URI)");
+                    return new FileCtorUriPropagatorMethodVisitor(api, mv);
                 } else if ("getAbsolutePath".equals(name)
                         && "()Ljava/lang/String;".equals(descriptor)) {
                     handlerMethod = "onFileGetPathExit";
@@ -368,6 +384,21 @@ public class PropagatorTransformer {
                     thisLocalIndex = 0;
                     argLocalIndex = -1;
                     System.out.println("[IAST Agent] 找到Propagator目标方法: File.toPath()");
+                }
+            } else if ("java/net/URI".equals(className)) {
+                // URI 构造函数 Propagator：检查 ssp (slot 3) 污点，传播到 URI 对象
+                // BenchmarkTest00218/00453/00528/00952 模式:
+                //   new URI("file", null, ssp_with_taint, null, null)
+                // 签名: (String, String, String, String, String)V — slot 0=this, slot 3=ssp
+                if ("<init>".equals(name)
+                        && "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V".equals(descriptor)) {
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: URI.<init>(5-arg)");
+                    return new UriCtorPropagatorMethodVisitor(api, mv, 3);
+                } else if ("<init>".equals(name)
+                        && "(Ljava/lang/String;)V".equals(descriptor)) {
+                    // URI(String) 单参数构造函数
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: URI.<init>(String)");
+                    return new UriCtorPropagatorMethodVisitor(api, mv, 1);
                 }
             } else if ("java/util/Base64$Decoder".equals(className)) {
                 if ("decode".equals(name)
@@ -582,6 +613,107 @@ public class PropagatorTransformer {
             } else {
                 mv.visitVarInsn(Opcodes.ALOAD, argLocalIndex);
             }
+        }
+    }
+
+    /**
+     * File.<init>(String, String) / File.<init>(File, String) 的 Propagator MethodVisitor。
+     * 在 RETURN 前调用两次 onFileCtorExit：
+     *   1. 检查 slot 1 (parent) 的污点 → 传播到 File 对象
+     *   2. 检查 slot 2 (child) 的污点 → 传播到 File 对象
+     * 参数布局: slot 0=this (File), slot 1=parent (String/File), slot 2=child (String)
+     *
+     * 修复 BenchmarkTest00011/00061/00526/00527/00623/00698/00950 等 FN：
+     * 污点在 slot 1 (parent) 时，原 Propagator 只检查 slot 2 (child) 导致漏报。
+     */
+    static class FileCtor2ArgPropagatorMethodVisitor extends MethodVisitor {
+
+        public FileCtor2ArgPropagatorMethodVisitor(int api, MethodVisitor methodVisitor) {
+            super(api, methodVisitor);
+        }
+
+        @Override
+        public void visitInsn(int opcode) {
+            if (opcode == Opcodes.RETURN) {
+                // 第一次：检查 slot 1 (parent)
+                // onFileCtorExit(returnValue, thisObj, arg) — returnValue 传 this（未使用），thisObj=this, arg=parent
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // returnValue = this (未使用)
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // thisObj = this (File)
+                mv.visitVarInsn(Opcodes.ALOAD, 1);  // arg = parent (slot 1)
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                        HANDLER_CLASS, "onFileCtorExit",
+                        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+
+                // 第二次：检查 slot 2 (child)
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // returnValue = this (未使用)
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // thisObj = this (File)
+                mv.visitVarInsn(Opcodes.ALOAD, 2);  // arg = child (slot 2)
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                        HANDLER_CLASS, "onFileCtorExit",
+                        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+            }
+            super.visitInsn(opcode);
+        }
+    }
+
+    /**
+     * File.<init>(URI) 的 Propagator MethodVisitor。
+     * 在 RETURN 前调用 onFileCtorExit 检查 URI 对象的污点，传播到 File 对象。
+     * 参数布局: slot 0=this (File), slot 1=uri (URI)
+     *
+     * 修复 BenchmarkTest00218/00453/00528/00952 等 FN：File.<init>(URI) 原未插桩。
+     */
+    static class FileCtorUriPropagatorMethodVisitor extends MethodVisitor {
+
+        public FileCtorUriPropagatorMethodVisitor(int api, MethodVisitor methodVisitor) {
+            super(api, methodVisitor);
+        }
+
+        @Override
+        public void visitInsn(int opcode) {
+            if (opcode == Opcodes.RETURN) {
+                // onFileCtorExit(returnValue, thisObj, arg) — arg=uri (URI 对象)
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // returnValue = this (未使用)
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // thisObj = this (File)
+                mv.visitVarInsn(Opcodes.ALOAD, 1);  // arg = uri (URI)
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                        HANDLER_CLASS, "onFileCtorExit",
+                        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+            }
+            super.visitInsn(opcode);
+        }
+    }
+
+    /**
+     * URI.<init> 的 Propagator MethodVisitor。
+     * 在 RETURN 前调用 onUriCtorExit 检查指定 slot 的 String 参数污点，传播到 URI 对象。
+     * 参数布局: slot 0=this (URI), slotN=待检查的 String 参数
+     *
+     * 修复 BenchmarkTest00218/00453/00528/00952 等 FN：
+     * URI 构造函数的 ssp 参数（slot 3）包含污点，需传播到 URI 对象，
+     * 后续 File.<init>(URI) Propagator 再把 URI 污点传到 File 对象。
+     */
+    static class UriCtorPropagatorMethodVisitor extends MethodVisitor {
+
+        private final int argSlot;
+
+        public UriCtorPropagatorMethodVisitor(int api, MethodVisitor methodVisitor, int argSlot) {
+            super(api, methodVisitor);
+            this.argSlot = argSlot;
+        }
+
+        @Override
+        public void visitInsn(int opcode) {
+            if (opcode == Opcodes.RETURN) {
+                // onUriCtorExit(returnValue, thisObj, arg) — returnValue=this(未使用), thisObj=this(URI), arg=ssp
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // returnValue = this (未使用)
+                mv.visitVarInsn(Opcodes.ALOAD, 0);  // thisObj = this (URI)
+                mv.visitVarInsn(Opcodes.ALOAD, argSlot);  // arg = ssp (slot 3)
+                mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                        HANDLER_CLASS, "onUriCtorExit",
+                        "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+            }
+            super.visitInsn(opcode);
         }
     }
 }

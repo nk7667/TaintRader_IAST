@@ -55,6 +55,28 @@ public class PropagatorHandler {
     }
 
     /**
+     * URI.<init>(...) EXIT 回调 —— 检查构造函数参数的污点，传播到 URI 对象。
+     * 用于 File.<init>(URI) 链路：URI 对象被标记污点后，FileCtorUriPropagatorMethodVisitor
+     * 会把污点从 URI 对象传播到 File 对象。
+     *
+     * 与 onFileCtorExit 逻辑相同，只是用于 URI 类。
+     */
+    public static void onUriCtorExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || thisObj == null || arg == null) return;
+
+        TaintContext.setInHandler(true);
+        try {
+            if (TaintContext.isTainted(arg)) {
+                TaintContext.propagateTaint(arg, thisObj, "URI.<init>(arg)");
+                addCallChain("URI.<init>", thisObj);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    /**
      * File.<init>(File, String) / File.<init>(String, String) EXIT 回调
      * 检查第二个参数（child String）的 taint，传播到 File 对象
      * PropagatorTransformer 在 EXIT 位置注入 onFileCtor2ArgExit(this, this, childString)

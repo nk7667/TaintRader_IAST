@@ -49,7 +49,17 @@ public class PropagatorHandler {
             // File.<init>(String/URI) 构造新 File 对象，其 toString() 可能与 taintStringMap 中的值相同，
             // 导致 propagateTaint 的 !isTainted(target) 检查跳过传播，File 对象未加入 taintMap。
             // 修复 BenchmarkTest02560 等 FN（File 对象污点未传播到 FileInputStream Sink）。
-            if (TaintContext.isObjectLevelTaint(arg)) {
+            boolean argObjLevel = TaintContext.isObjectLevelTaint(arg);
+            boolean argValueLevel = TaintContext.isTainted(arg);
+            // 诊断日志：仅当 arg 为 String 时打印，定位 File.<init>(String) Propagator 是否生效。
+            // 同时打印对象级与值级检查结果，识别"值级命中但对象级未命中"的传播断裂场景。
+            if (arg instanceof String) {
+                System.out.println("[pt-debug] File.<init>: arg=" + truncateStr(arg.toString(), 60)
+                    + ", argObjLevel=" + argObjLevel
+                    + ", argValueLevel=" + argValueLevel
+                    + ", fileClass=" + thisObj.getClass().getSimpleName());
+            }
+            if (argObjLevel) {
                 TaintContext.forcePropagateTaint(arg, thisObj, thisObj.getClass().getSimpleName() + ".<init>(arg)");
                 addCallChain(thisObj.getClass().getSimpleName() + ".<init>", thisObj);
             }
@@ -584,8 +594,19 @@ public class PropagatorHandler {
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
         TaintContext.setInHandler(true);
         try {
-            if (thisObj != null && TaintContext.isTainted(thisObj)) {
-                TaintContext.propagateTaint(thisObj, returnValue, "Enumeration.nextElement()");
+            // 使用对象级检查 + forcePropagateTaint：
+            // Enumeration.nextElement() 返回的 String 可能与 taintStringMap 中的值相同
+            // （如 header name 在 taintStringMap 中已有相同值），导致 propagateTaint 的
+            // !isTainted(target) 检查跳过传播，returnValue 未加入 taintMap（对象级）。
+            // 修复 BenchmarkTest00219 等 FN（getHeaderNames → nextElement → File 路径断裂）。
+            boolean thisObjLevel = TaintContext.isObjectLevelTaint(thisObj);
+            if (returnValue instanceof String) {
+                System.out.println("[pt-debug] Enumeration.nextElement: ret=" + truncateStr(returnValue.toString(), 60)
+                    + ", thisObjLevel=" + thisObjLevel
+                    + ", retClass=" + returnValue.getClass().getSimpleName());
+            }
+            if (thisObj != null && thisObjLevel) {
+                TaintContext.forcePropagateTaint(thisObj, returnValue, "Enumeration.nextElement()");
                 addCallChain("Enumeration.nextElement", returnValue);
             }
         } finally {

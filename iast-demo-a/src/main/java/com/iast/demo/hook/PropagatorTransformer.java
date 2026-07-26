@@ -140,8 +140,12 @@ public class PropagatorTransformer {
                 int thisLocalIndex = isStaticMethod ? -1 : 0;
                 int argLocalIndex = isStaticMethod ? 1 : 2;
                 System.out.println("[IAST Agent] 找到App类Propagator目标方法: " + className + "." + name + descriptor + ", static=" + isStaticMethod);
-                // 复用 Thing1/Thing2 的 onThingDoSomethingExit handler（arg→returnValue 传播）
-                return new PropagatorMethodVisitor(api, mv, "onThingDoSomethingExit", isStaticMethod, thisLocalIndex, argLocalIndex, false);
+                // App 类 Propagator 专用 handler —— 保留 returnValue == arg 引用相等检查：
+                // App 类自动插桩匹配 (HttpServletRequest, String)→String 签名的所有方法，
+                // 其中包含非传播器方法（如返回硬编码安全值的方法）。
+                // 引用相等检查确保仅当返回值就是输入参数本身时才传播，消除 FP。
+                // Thing1/Thing2 不走此分支，仍用 onThingDoSomethingExit (forcePropagateTaint)。
+                return new PropagatorMethodVisitor(api, mv, "onAppClassPropagatorExit", isStaticMethod, thisLocalIndex, argLocalIndex, false);
             }
             return mv;
         }

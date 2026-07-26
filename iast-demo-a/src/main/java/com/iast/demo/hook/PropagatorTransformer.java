@@ -350,20 +350,6 @@ public class PropagatorTransformer {
                     thisLocalIndex = 0;
                     argLocalIndex = 1;
                     System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(String)");
-                } else if ("<init>".equals(name)
-                        && "(Ljava/lang/String;Ljava/lang/String;)V".equals(descriptor)) {
-                    // File.<init>(String, String) — 第二个 String 是污点来源，路由到 onFileCtor2ArgExit
-                    handlerMethod = "onFileCtor2ArgExit";
-                    thisLocalIndex = 0;
-                    argLocalIndex = 2;
-                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(String,String) → onFileCtor2ArgExit");
-                } else if ("<init>".equals(name)
-                        && "(Ljava/io/File;Ljava/lang/String;)V".equals(descriptor)) {
-                    // File.<init>(File, String) — 第二个 String 是污点来源，路由到 onFileCtor2ArgExit
-                    handlerMethod = "onFileCtor2ArgExit";
-                    thisLocalIndex = 0;
-                    argLocalIndex = 2;
-                    System.out.println("[IAST Agent] 找到Propagator目标方法: File.<init>(File,String) → onFileCtor2ArgExit");
                 } else if ("getAbsolutePath".equals(name)
                         && "()Ljava/lang/String;".equals(descriptor)) {
                     handlerMethod = "onFileGetPathExit";

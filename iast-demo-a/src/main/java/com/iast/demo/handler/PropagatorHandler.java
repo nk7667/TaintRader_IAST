@@ -293,10 +293,13 @@ public class PropagatorHandler {
                 + ", byteArgObjLevel=" + byteArgObjLevel
                 + ", byteArgClass=" + (byteArg != null ? byteArg.getClass().getName() : "null"));
             if (byteArgTainted) {
-                TaintContext.propagateTaint(byteArg, newStringObj, "new String(byte[])");
+                // 使用 forcePropagateTaint 而非 propagateTaint：
+                // new String(byte[]) 产生的新 String 可能与原始 param 值相同（如 "testvalue"），
+                // isTainted(newString) 通过 taintStringMap 值级匹配返回 true，
+                // 导致 propagateTaint 跳过传播，新 String 未加入 taintMap（对象级）。
+                // 后续 StringBuilder.append(newString) 使用 isObjectLevelTaint 检查返回 false，传播链断裂。
+                TaintContext.forcePropagateTaint(byteArg, newStringObj, "new String(byte[])");
                 addCallChain("String.<init>(byte[])", newStringObj);
-                // 诊断日志：确认 newStringObj 被标记为对象级污点
-                System.out.println("[pt-debug] new String(byte[]) 传播后: retObjLevel=" + TaintContext.isObjectLevelTaint(newStringObj));
                 IastLogger.debug("[IAST] Propagator传播: new String(byte[]) → \""
                         + truncate(newStringObj.toString(), 50) + "\"");
             }
@@ -464,25 +467,38 @@ public class PropagatorHandler {
         TaintContext.setInHandler(true);
         try {
             boolean argTainted = arg != null && TaintContext.isTainted(arg);
-            boolean refEq = arg != null && returnValue == arg;
-            boolean retTainted = TaintContext.isTainted(returnValue);
-            System.out.println("[xpathi-debug] onThingDoSomethingExit: arg=" + (arg != null ? truncateStr(arg.toString(), 50) : "null")
-                + ", argTainted=" + argTainted
-                + ", refEq=" + refEq
-                + ", returnValue=" + truncateStr(returnValue.toString(), 80)
-                + ", retTainted=" + retTainted
-                + ", thisClass=" + (thisObj != null ? thisObj.getClass().getName() : "null"));
-            // 引用相等检查：仅当返回值就是输入参数本身（returnValue == arg）时才传播污点。
-            // 这能区分 "return param"（传播）和 "return safeValue"（净化），消除签名匹配导致的 FP。
-            // 若方法内部通过 param.trim() 等操作派生新对象，常规 Propagator 已处理 taint，不会丢失。
-            if (argTainted && refEq) {
-                System.out.println("[xpathi-debug] onThingDoSomethingExit: PASS ref-eq, propagating taint");
-                TaintContext.propagateTaint(arg, returnValue, "Thing.doSomething(arg)");
+            // Thing1/Thing2.doSomething 专用 Propagator（非 App 类）：
+            // Thing2 返回 new StringBuilder(i).toString()，是新对象而非 arg 引用，
+            // 使用 forcePropagateTaint 绕过 !isTainted(target) 检查，确保 returnValue 加入 taintMap。
+            // 修复 9 例 FN（00624/00788/01029/01033/01236/01408/01572/02378/02559）。
+            if (argTainted) {
+                TaintContext.forcePropagateTaint(arg, returnValue, "Thing.doSomething(arg)");
                 addCallChain("Thing.doSomething", returnValue);
                 IastLogger.debug("[IAST] Propagator传播: Thing.doSomething(arg)");
-            } else if (argTainted && !refEq && !retTainted) {
-                // 诊断：arg被污染但返回值不是同一引用且返回值未被标记——传播链可能在此断裂
-                System.out.println("[xpathi-debug] onThingDoSomethingExit: BREAK detected! argTainted=true but refEq=false, retTainted=false. Taint chain breaks here.");
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
+    /**
+     * App 类 Propagator 专用 handler —— 保留 returnValue == arg 引用相等检查。
+     *
+     * App 类自动插桩匹配签名 (HttpServletRequest, String) → String 的所有方法，
+     * 其中可能包含非传播器方法（如返回硬编码安全值的方法）。
+     * 引用相等检查确保仅当返回值就是输入参数本身时才传播，消除 FP。
+     */
+    public static void onAppClassPropagatorExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            boolean argTainted = arg != null && TaintContext.isTainted(arg);
+            boolean refEq = arg != null && returnValue == arg;
+            if (argTainted && refEq) {
+                TaintContext.propagateTaint(arg, returnValue, "AppClass.doSomething(arg)");
+                addCallChain("AppClass.doSomething", returnValue);
+                IastLogger.debug("[IAST] Propagator传播: AppClass.doSomething(arg)");
             }
         } finally {
             TaintContext.setInHandler(false);

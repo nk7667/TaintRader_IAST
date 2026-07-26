@@ -213,12 +213,52 @@ public class TaintContext {
     // ==================== Source：污点源标记 ====================
 
     public static void addTaint(Object obj, String source) {
-        if (isInRequest() && obj != null) {
+        if (!isInRequest() || obj == null) return;
+        // 在 Source 标记期间设置 inHandler=true，防止 buildSource() 中的字符串拼接
+        // 触发 StringBuilder.append Propagator 回调误传播污点到 source 描述字符串。
+        // 例如 "getParameterValues(" + paramName + ")" 中的 append(paramName)
+        // 如果 paramName 已在 taintStringMap 中，会误把 source 描述字符串标记为污点。
+        boolean wasInHandler = inHandler.get();
+        inHandler.set(true);
+        try {
             TaintTag tag = new TaintTag(source);
             taintMap.get().put(obj, tag);
             if (obj instanceof String) {
-                taintStringMap.get().put((String) obj, tag);
+                String str = (String) obj;
+                // 空字符串不加入值级污点映射：空串在 JVM 中广泛出现，
+                // 值级匹配会导致 StringBuilder.append("") 等内部操作误传播污点，
+                // 造成 insecureCmd.bat 路径等非用户控制数据被误标。
+                // 对象级追踪（IdentityHashMap）仍然有效，同一空串对象可被检测。
+                if (!str.isEmpty()) {
+                    taintStringMap.get().put(str, tag);
+                }
             }
+        } finally {
+            inHandler.set(wasInHandler);
+        }
+    }
+
+    /**
+     * 只标记值级污点（taintStringMap），不标记对象级污点（taintMap）。
+     * 用于参数名标记：参数名（如 "BenchmarkTest00570"）不应通过对象引用传播，
+     * 否则 StringBuilder.append(paramName) 会把整个 StringBuilder 标为污点，
+     * 导致后续 toString → substring → File.<init> → File.getPath 传播到非用户控制数据。
+     * 值级匹配仍然有效，确保同一值的字符串能被检测。
+     */
+    public static void addTaintValueOnly(Object obj, String source) {
+        if (!isInRequest() || obj == null) return;
+        boolean wasInHandler = inHandler.get();
+        inHandler.set(true);
+        try {
+            if (obj instanceof String) {
+                String str = (String) obj;
+                if (!str.isEmpty()) {
+                    TaintTag tag = new TaintTag(source);
+                    taintStringMap.get().put(str, tag);
+                }
+            }
+        } finally {
+            inHandler.set(wasInHandler);
         }
     }
 
@@ -236,11 +276,71 @@ public class TaintContext {
                 }
             }
             newTag.appendPropagation(propagator);
-            taintMap.get().put(target, newTag);
-            if (target instanceof String) {
-                taintStringMap.get().put((String) target, newTag);
+            addDerivedTaint(target, newTag);
+        }
+    }
+
+    /**
+     * 强制传播污点 —— 不检查 !isTainted(target)，确保 target 被加入 taintMap（对象级）。
+     *
+     * 用于 new String(byte[]) 等场景：当 byte[] 被标记为对象级污点后，
+     * new String(byte[]) 产生的新 String 可能与原始 param 值相同（如 "testvalue"），
+     * 此时 isTainted(newString) 通过 taintStringMap 值级匹配返回 true，
+     * 导致 propagateTaint 跳过传播，新 String 未加入 taintMap。
+     * 后续 StringBuilder.append(newString) 使用 isObjectLevelTaint 检查返回 false，
+     * 传播链断裂。
+     *
+     * 此方法绕过 !isTainted(target) 检查，直接调用 addDerivedTaint 确保 target 加入 taintMap。
+     */
+    public static void forcePropagateTaint(Object source, Object target, String propagator) {
+        if (isInRequest() && source != null && target != null && isTainted(source)) {
+            TaintTag sourceTag = getTaintTag(source);
+            if (sourceTag == null) return;
+            TaintTag newTag = new TaintTag(sourceTag.getSource());
+            String origPath = sourceTag.getPropagationPath();
+            if (origPath != null && !origPath.isEmpty()) {
+                for (String step : origPath.split(" → ")) {
+                    newTag.appendPropagation(step);
+                }
+            }
+            newTag.appendPropagation(propagator);
+            addDerivedTaint(target, newTag);
+        }
+    }
+
+    public static void addDerivedTaint(Object obj, TaintTag tag) {
+        if (isInRequest() && obj != null && tag != null) {
+            taintMap.get().put(obj, tag);
+            if (obj instanceof String) {
+                String str = (String) obj;
+                if (!str.isEmpty() && !isSourceDescriptionString(str)) {
+                    taintStringMap.get().put(str, tag);
+                }
             }
         }
+    }
+
+    /**
+     * 检测字符串是否为 Source 描述字符串（buildSource() 的产物）。
+     * 这些字符串如 "getParameterValues(answer)" 是由字符串拼接产生的元数据，
+     * 不是用户输入数据，不应加入值级污点映射 taintStringMap。
+     * 否则后续任何值等于该描述的字符串都会被误判为污点，导致 FP。
+     */
+    private static boolean isSourceDescriptionString(String str) {
+        if (str.startsWith("getParameter(")) return true;
+        if (str.startsWith("getParameterValues(")) return true;
+        if (str.startsWith("getParameterMap(")) return true;
+        if (str.startsWith("getParameterNames(")) return true;
+        if (str.startsWith("getHeader(")) return true;
+        if (str.startsWith("getHeaders(")) return true;
+        if (str.startsWith("getHeaderNames(")) return true;
+        if (str.startsWith("getQueryString(")) return true;
+        if (str.startsWith("getInputStream(")) return true;
+        if (str.startsWith("getReader(")) return true;
+        if (str.startsWith("getCookies(")) return true;
+        if (str.startsWith("resolveName(")) return true;
+        if (str.startsWith("getCookie(")) return true;
+        return false;
     }
 
     // ==================== Sink：污点汇聚检测 ====================
@@ -252,6 +352,17 @@ public class TaintContext {
             return taintStringMap.get().containsKey((String) obj);
         }
         return false;
+    }
+
+    /**
+     * 检查对象是否为对象级污点（仅在 IdentityHashMap 中命中，不在 taintStringMap 值级匹配中命中）。
+     * 用于 StringBuilder.append(arg) 等场景：如果 arg 仅值级匹配命中，
+     * 说明它不是同一个污点对象引用，不应传播。
+     * 这避免了 buildSource() 中字符串拼接误传播参数名污点的问题。
+     */
+    public static boolean isObjectLevelTaint(Object obj) {
+        if (!isInRequest() || obj == null) return false;
+        return taintMap.get().containsKey(obj);
     }
 
     public static TaintTag getTaintTag(Object obj) {

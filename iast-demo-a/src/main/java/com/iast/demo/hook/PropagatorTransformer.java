@@ -272,7 +272,17 @@ public class PropagatorTransformer {
                     System.out.println("[IAST Agent] 找到Propagator目标方法: String.getBytes(String)");
                 }
             } else if ("java/lang/StringBuilder".equals(className)) {
-                if ("append".equals(name)
+                if ("<init>".equals(name)
+                        && "(Ljava/lang/String;)V".equals(descriptor)) {
+                    // StringBuilder.<init>(String): 传播 arg 污点到 StringBuilder 对象
+                    // 修复 Thing2.doSomething: new StringBuilder(i).toString() 路径
+                    // Thing2 返回新对象（refEq=false），onThingDoSomethingExit 不传播，
+                    // 需要 StringBuilder.<init>(String) + toString 传播链修复 Thing2 的 FN。
+                    handlerMethod = "onStringBuilderCtorExit";
+                    thisLocalIndex = 0;
+                    argLocalIndex = 1;
+                    System.out.println("[IAST Agent] 找到Propagator目标方法: StringBuilder.<init>(String)");
+                } else if ("append".equals(name)
                         && "(Ljava/lang/String;)Ljava/lang/StringBuilder;".equals(descriptor)) {
                     handlerMethod = "onStringBuilderAppendExit";
                     thisLocalIndex = 0;

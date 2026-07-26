@@ -144,6 +144,35 @@ public class PropagatorHandler {
         }
     }
 
+    /**
+     * StringBuilder.<init>(String) EXIT 回调 —— 传播 arg（String 参数）污点到 StringBuilder 对象。
+     *
+     * 修复 Thing2.doSomething 路径：
+     *   Thing2 返回 new StringBuilder(i).toString()，returnValue != arg（refEq=false），
+     *   onThingDoSomethingExit 不传播。需要 StringBuilder.<init>(String) 把 arg 污点
+     *   传播到 StringBuilder 对象，再通过 StringBuilder.toString 传播到返回值。
+     */
+    public static void onStringBuilderCtorExit(Object returnValue, Object thisObj, Object arg) {
+        TaintContext.receiveFromParentThread();
+        if (!TaintContext.isInRequest() || TaintContext.isInHandler() || thisObj == null || arg == null) return;
+        TaintContext.setInHandler(true);
+        try {
+            // 使用对象级检查 + forcePropagateTaint（同 onFileCtorExit 理由）：
+            // StringBuilder 是新对象，不在 taintMap 中，forcePropagateTaint 确保传播。
+            boolean argObjLevel = TaintContext.isObjectLevelTaint(arg);
+            if (arg instanceof String) {
+                System.out.println("[pt-debug] StringBuilder.<init>: arg=" + truncateStr(arg.toString(), 60)
+                    + ", argObjLevel=" + argObjLevel);
+            }
+            if (argObjLevel) {
+                TaintContext.forcePropagateTaint(arg, thisObj, "StringBuilder.<init>(arg)");
+                addCallChain("StringBuilder.<init>", thisObj);
+            }
+        } finally {
+            TaintContext.setInHandler(false);
+        }
+    }
+
     public static void onStringBuilderAppendExit(Object returnValue, Object thisObj, Object arg) {
         TaintContext.receiveFromParentThread();
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
@@ -488,13 +517,16 @@ public class PropagatorHandler {
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
         TaintContext.setInHandler(true);
         try {
-            // 使用对象级检查（仅 taintMap）替代 isTainted（含值级 taintStringMap）：
-            // isTainted 会因 taintStringMap 值级匹配命中字符串常量池中的字面量（如 "barbarians_at_the_gate"、
-            // "This_should_always_happen"），导致 Thing.doSomething(常量字面量) 误传播污点到 returnValue，
-            // 进而触发 84 例 FP（A 类永真条件返回常量 + C 类长链后反射调用入参为常量）。
-            // isObjectLevelTaint 仅检查对象引用，常量字面量未被 forcePropagateTaint 直接加入 taintMap，
-            // 不会误判。Thing1/Thing2 真实污点入参仍能通过对象级检查触发 forcePropagateTaint，
-            // 9 例 FN 修复（00624/00788/01029/01033/01236/01408/01572/02378/02559）保持有效。
+            // 使用引用相等检查（refEq）替代对象级检查：
+            // - Thing1.doSomething: return i; → returnValue == arg，refEq=true，传播 ✓
+            // - Thing2.doSomething: return new StringBuilder(i).toString(); → returnValue != arg，
+            //   refEq=false。Thing2 的污点通过 StringBuilder.<init>(String) + toString 传播链修复。
+            //
+            // 00951 等 FP 根因：
+            //   bar = (7*18)+106 > 200 ? "This_should_always_happen" : param;
+            //   条件为 true → bar = "This_should_always_happen"（常量），returnValue != arg
+            //   若用 isObjectLevelTaint(arg) 检查，arg=param 是污点，会误传播到常量 returnValue → FP
+            //   用 refEq 检查，returnValue != arg，不传播 → FP 消除
             boolean argTainted = arg != null && TaintContext.isObjectLevelTaint(arg);
             boolean refEq = arg != null && returnValue == arg;
             // 诊断日志：保留以验证 FP 消除效果
@@ -503,7 +535,7 @@ public class PropagatorHandler {
                 + ", argObjLevel=" + argTainted
                 + ", refEq=" + refEq
                 + ", ret=" + truncateStr(returnValue.toString(), 40));
-            if (argTainted) {
+            if (argTainted && refEq) {
                 TaintContext.forcePropagateTaint(arg, returnValue, "Thing.doSomething(arg)");
                 addCallChain("Thing.doSomething", returnValue);
                 IastLogger.debug("[IAST] Propagator传播: Thing.doSomething(arg)");
@@ -594,11 +626,15 @@ public class PropagatorHandler {
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
         TaintContext.setInHandler(true);
         try {
-            // 使用对象级检查 + forcePropagateTaint：
-            // Enumeration.nextElement() 返回的 String 可能与 taintStringMap 中的值相同
-            // （如 header name 在 taintStringMap 中已有相同值），导致 propagateTaint 的
-            // !isTainted(target) 检查跳过传播，returnValue 未加入 taintMap（对象级）。
-            // 修复 BenchmarkTest00219 等 FN（getHeaderNames → nextElement → File 路径断裂）。
+            // 使用对象级检查 + propagateTaint（非 force）：
+            // - isObjectLevelTaint(thisObj): 仅当 Enumeration 对象本身被标记为对象级污点时才传播
+            // - propagateTaint（非 force）: 不绕过 !isTainted(target) 检查
+            //
+            // 不能使用 forcePropagateTaint：会导致字符串常量池中的字面量（如 "barbarians_at_the_gate"）
+            // 被加入 taintMap，后续 onThingDoSomethingExit 的 isObjectLevelTaint 检查误判为污点，触发 84 例 FP。
+            //
+            // 00219 等 FN 的修复不依赖 force：header name（如 "CustomHeader"）是新 String 对象，
+            // 不在 taintStringMap 中，propagateTaint 的 !isTainted(target) 检查通过，正常传播。
             boolean thisObjLevel = TaintContext.isObjectLevelTaint(thisObj);
             if (returnValue instanceof String) {
                 System.out.println("[pt-debug] Enumeration.nextElement: ret=" + truncateStr(returnValue.toString(), 60)
@@ -606,7 +642,7 @@ public class PropagatorHandler {
                     + ", retClass=" + returnValue.getClass().getSimpleName());
             }
             if (thisObj != null && thisObjLevel) {
-                TaintContext.forcePropagateTaint(thisObj, returnValue, "Enumeration.nextElement()");
+                TaintContext.propagateTaint(thisObj, returnValue, "Enumeration.nextElement()");
                 addCallChain("Enumeration.nextElement", returnValue);
             }
         } finally {

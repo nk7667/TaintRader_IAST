@@ -67,7 +67,14 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            if (TaintContext.isTainted(arg)) {
+            boolean argTainted = TaintContext.isTainted(arg);
+            boolean argObjLevel = TaintContext.isObjectLevelTaint(arg);
+            // 诊断日志：定位 URI 构造函数污点传播断裂点
+            System.out.println("[pt-debug] URI.<init>: arg=" + truncateStr(arg.toString(), 60)
+                + ", argTainted=" + argTainted
+                + ", argObjLevel=" + argObjLevel
+                + ", argClass=" + arg.getClass().getName());
+            if (argTainted) {
                 TaintContext.propagateTaint(arg, thisObj, "URI.<init>(arg)");
                 addCallChain("URI.<init>", thisObj);
             }
@@ -134,6 +141,14 @@ public class PropagatorHandler {
             // 仅进入 taintStringMap 后被值级匹配命中，导致误传播到非用户数据。
             boolean thisTainted = TaintContext.isTainted(thisObj);
             boolean argTainted = TaintContext.isObjectLevelTaint(arg);
+
+            // 诊断日志：定位 StringBuilder.append 污点传播断裂点
+            if (arg != null && arg instanceof String) {
+                System.out.println("[pt-debug] StringBuilder.append: arg=" + truncateStr(arg.toString(), 60)
+                    + ", argTainted=" + argTainted
+                    + ", thisTainted=" + thisTainted
+                    + ", argClass=" + arg.getClass().getName());
+            }
 
             if (thisTainted || argTainted) {
                 Object taintSource = thisTainted ? thisObj : arg;
@@ -270,9 +285,18 @@ public class PropagatorHandler {
 
         TaintContext.setInHandler(true);
         try {
-            if (byteArg != null && TaintContext.isTainted(byteArg)) {
+            boolean byteArgTainted = byteArg != null && TaintContext.isTainted(byteArg);
+            boolean byteArgObjLevel = byteArg != null && TaintContext.isObjectLevelTaint(byteArg);
+            // 诊断日志：定位 new String(byte[]) 污点传播断裂点
+            System.out.println("[pt-debug] new String(byte[]): ret=" + truncateStr(newStringObj.toString(), 50)
+                + ", byteArgTainted=" + byteArgTainted
+                + ", byteArgObjLevel=" + byteArgObjLevel
+                + ", byteArgClass=" + (byteArg != null ? byteArg.getClass().getName() : "null"));
+            if (byteArgTainted) {
                 TaintContext.propagateTaint(byteArg, newStringObj, "new String(byte[])");
                 addCallChain("String.<init>(byte[])", newStringObj);
+                // 诊断日志：确认 newStringObj 被标记为对象级污点
+                System.out.println("[pt-debug] new String(byte[]) 传播后: retObjLevel=" + TaintContext.isObjectLevelTaint(newStringObj));
                 IastLogger.debug("[IAST] Propagator传播: new String(byte[]) → \""
                         + truncate(newStringObj.toString(), 50) + "\"");
             }
@@ -346,12 +370,27 @@ public class PropagatorHandler {
 
     public static void onStringGetBytesExit(Object returnValue, Object thisObj, Object arg) {
         TaintContext.receiveFromParentThread();
+        // 诊断日志：移到 inHandler 检查之前，即使 inHandler=true 也能打印
+        if (TaintContext.isInRequest() && thisObj != null && thisObj instanceof String && returnValue != null) {
+            boolean thisTainted = TaintContext.isTainted(thisObj);
+            boolean thisObjLevel = TaintContext.isObjectLevelTaint(thisObj);
+            boolean inHandler = TaintContext.isInHandler();
+            System.out.println("[pt-debug] String.getBytes: this=" + truncateStr(thisObj.toString(), 50)
+                + ", thisTainted=" + thisTainted
+                + ", thisObjLevel=" + thisObjLevel
+                + ", inHandler=" + inHandler
+                + ", retClass=" + returnValue.getClass().getName());
+        }
         if (!TaintContext.isInRequest() || TaintContext.isInHandler() || returnValue == null) return;
         TaintContext.setInHandler(true);
         try {
-            if (thisObj != null && TaintContext.isTainted(thisObj)) {
+            // 诊断日志：setInHandler(true) 后再次检查 isTainted
+            boolean thisTaintedAfter = thisObj != null && TaintContext.isTainted(thisObj);
+            System.out.println("[pt-debug] String.getBytes after setInHandler: thisTaintedAfter=" + thisTaintedAfter);
+            if (thisTaintedAfter) {
                 TaintContext.propagateTaint(thisObj, returnValue, "String.getBytes(this)");
                 addCallChain("String.getBytes", returnValue);
+                System.out.println("[pt-debug] String.getBytes 传播后: retObjLevel=" + TaintContext.isObjectLevelTaint(returnValue));
                 IastLogger.debug("[IAST] Propagator传播: String.getBytes(this) → byte[]");
             }
         } finally {

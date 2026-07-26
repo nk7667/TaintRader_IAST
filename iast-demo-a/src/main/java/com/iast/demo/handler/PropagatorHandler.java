@@ -48,7 +48,6 @@ public class PropagatorHandler {
             if (TaintContext.isTainted(arg)) {
                 TaintContext.propagateTaint(arg, thisObj, thisObj.getClass().getSimpleName() + ".<init>(arg)");
                 addCallChain(thisObj.getClass().getSimpleName() + ".<init>", thisObj);
-                System.out.println("[pt-debug-single] onFileCtorExit: PROPAGATED, argTainted=true");
             }
         } finally {
             TaintContext.setInHandler(false);

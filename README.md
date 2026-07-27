@@ -74,13 +74,18 @@ npm run dev
 
 ### 方式一：一键启动
 
-公开仓库保留了一键启动入口，用于同时拉起 Server 和 Web：
+公开仓库保留了一键启动入口：
 
 ```powershell
 ./run-lab.bat
 ```
 
-该脚本适合本地演示环境。Agent 仍需你自行构建，并以 `-javaagent` 方式挂载到目标 Java 应用。
+使用前需要先把脚本里的本地路径替换成你自己的环境，尤其是：
+- IAST Agent JAR 路径
+- 被测项目 JAR 路径
+- `-Diast.server.url` 指向的 Server 地址
+
+当前脚本中的被测应用是本地演示用的 `mini-vuln-lab`。如果你要接入自己的项目，需要把它替换成你自己的被测应用启动命令。
 
 ### 方式二：分步启动
 

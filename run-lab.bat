@@ -1,0 +1,1 @@
+java -javaagent:"d:\download\traeproject\trae_projects\iast\iast-demo-a\target\iast-demo-1.0-SNAPSHOT-shaded.jar" -Diast.server.enabled=true -Diast.server.url=http://localhost:8080 -Diast.project.id=1 -jar "d:\download\traeproject\trae_projects\iast\mini-vuln-lab\target\mini-vuln-lab-1.0-SNAPSHOT.jar" --server.port=8090

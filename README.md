@@ -70,7 +70,19 @@ npm run dev
 | Node.js | 18+ | 运行前端 |
 | npm | 9+ | 安装前端依赖 |
 
-## 最小启动顺序
+## 启动
+
+### 方式一：一键启动
+
+公开仓库保留了一键启动入口，用于同时拉起 Server 和 Web：
+
+```powershell
+./run-lab.bat
+```
+
+该脚本适合本地演示环境。Agent 仍需你自行构建，并以 `-javaagent` 方式挂载到目标 Java 应用。
+
+### 方式二：分步启动
 
 1. 构建并准备 `iast-demo-a`
 2. 启动 `iast-server`

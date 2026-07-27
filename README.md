@@ -6,22 +6,50 @@
 
 ```text
 iast/
-├── iast-demo-a/  # IAST Agent（Java Agent，ASM 字节码插桩与污点追踪）
-├── iast-server/  # IAST Server（Go，接收上报、去重存库、提供 API）
-├── iast-web/     # IAST Web（React + Vite，漏洞列表、详情、统计面板）
+├── iast-demo-a/         # IAST Agent（Java Agent，ASM 字节码插桩与污点追踪）
+├── iast-server/         # IAST Server（Go，接收上报、去重存库、提供 API）
+├── iast-web/            # IAST Web（React + Vite，漏洞列表、详情、统计面板）
+├── start-benchmark.ps1  # 一键启动脚本（需替换本机路径和被测项目）
 └── README.md
 ```
 
-## 模块说明
+## 前置条件
 
-### `iast-demo-a`
+| 依赖 | 版本要求 | 说明 |
+|------|---------|------|
+| JDK | 17+ | 编译和运行 Benchmark / IAST Agent |
+| Maven | 3.6+ | 构建 Java 项目 |
+| Go | 1.21+ | 编译 IAST Server（如需修改） |
+| Python | 3.9+ | 运行评测脚本 |
 
-Java Agent 主程序，负责：
-- HTTP / Source / Propagator / Sanitizer / Sink 五类插桩点
-- `TaintContext` 污点状态管理
-- 漏洞构造与异步上报
+## 配置方法
 
-构建方式：
+### 1. 配置 `start-benchmark.ps1` 中的路径
+
+打开 `start-benchmark.ps1`，修改以下变量为你本机的实际路径：
+
+```powershell
+$ROOT    = "D:\your-path\iast"                        # 项目根目录
+$JDK17   = "D:\your-jdk\jdk-17"                       # JDK 17 安装目录
+```
+
+其他路径会根据 `$ROOT` 自动推导，无需修改。
+
+### 2. 配置 `pom.xml` 中的 IAST Agent 路径
+
+打开 `BenchmarkJava/BenchmarkJava-master/pom.xml`，找到 `<iast.agent.path>` 属性（约 1279 行），改为你本机 IAST Agent JAR 的路径：
+
+```xml
+<iast.agent.path>D:/your-path/iast/iast-demo-a/target/iast-demo-1.0-SNAPSHOT.jar</iast.agent.path>
+```
+
+### 3. 数据库路径（自动，无需手动配置）
+
+所有 HSQLDB 数据库路径使用 Maven 变量 `${project.build.directory}`，构建时自动展开为 `<项目目录>/target/tomcat9x/benchmarkDataBase`。无需手动修改 `hibernate.cfg.xml`、`context.xml`、`server.xml` 等配置文件。
+
+## 构建
+
+### 构建 IAST Agent
 
 ```powershell
 cd iast-demo-a
@@ -77,15 +105,20 @@ npm run dev
 公开仓库保留了一键启动入口：
 
 ```powershell
-./run-lab.bat
+.\start-benchmark.ps1
 ```
 
-使用前需要先把脚本里的本地路径替换成你自己的环境，尤其是：
-- IAST Agent JAR 路径
-- 被测项目 JAR 路径
-- `-Diast.server.url` 指向的 Server 地址
+使用前请先修改 [start-benchmark.ps1](file:///d:/download/traeproject/trae_projects/iast/start-benchmark.ps1) 中的本机配置，至少包括：
+- `$ROOT`：你的项目根目录
+- `$JDK17`：你的 JDK 17 安装目录
+- `$BENCHMARK` / 启动命令：替换成你自己的被测项目，而不是脚本中默认的本地 Benchmark 示例
 
-当前脚本中的被测应用是本地演示用的 `mini-vuln-lab`。如果你要接入自己的项目，需要把它替换成你自己的被测应用启动命令。
+脚本会自动完成：
+1. 停止已有 Java 进程
+2. 清理残留文件
+3. 启动 IAST Server
+4. 启动被测 Java 应用并挂载 Agent
+5. 等待应用初始化并做一次连通性校验
 
 ### 方式二：分步启动
 

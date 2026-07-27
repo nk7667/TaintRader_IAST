@@ -27,3 +27,25 @@ hs_err_pid*
 
 # Build
 dependency-reduced-pom.xml
+
+# Publish exclusions
+学习/
+.trae/
+.dbg/
+__pycache__/
+*.db
+*.db.*
+*.script
+*.properties
+*.lck
+cookies.txt
+seed.json
+tmp_*.json
+tmp_*.py
+fp_report.txt
+debug-*.md
+*.ps1
+*.sh
+SocketTest.java
+BenchmarkJava/
+testfiles/

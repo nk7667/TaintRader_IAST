@@ -4,7 +4,7 @@ package com.iast.demo.rule;
  * Hook 规则 —— 表示一个插桩点
  *
  * 字段说明：
- * - type:           规则类型 (HTTP / SOURCE / PROPAGATOR / SINK)
+ * - type:           规则类型 (HTTP / SOURCE / PROPAGATOR / SINK / SANITIZER / THREAD_TRANSFER)
  * - className:      目标类内部名 (如 java/lang/Runtime)；"*" 表示动态检测（根据字节码模式匹配）
  * - methodName:     目标方法名
  * - descriptor:     目标方法描述符 (JVM 格式)；HTTP 规则存储的是描述符包含模式字符串

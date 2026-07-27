@@ -1,6 +1,7 @@
 package com.iast.demo;
 
 import com.iast.demo.hook.*;
+import com.iast.demo.util.AgentEarlyLog;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
@@ -9,12 +10,13 @@ import java.security.ProtectionDomain;
 /**
  * IAST Transformer 路由 —— 根据类名和方法名分发给对应的 Hook Transformer
  *
- * A3 升级：
- * - Http：不再硬编码类名，而是检测方法描述符含 HttpServletRequest
- * - Source：不再硬编码类名，而是检测方法名 getParameter/getHeader
- * - Propagator：增加了 StringBuilder 和 StringBuffer
- * - Sink：不变
- * - 跳过自身包和 native 方法
+ * 路由顺序：
+ * - AppPackage(应用包路径自动插桩) → Http → Source → Propagator → Sink(固定类名)
+ * → Sanitizer(PreparedStatement) → Sink(Statement动态) → Sink(SSRF动态)
+ * → Sink(XXE动态) → Sink(XMLReader动态) → Sink(SpEL动态) → Sanitizer(固定) → ThreadTransfer
+ *
+ * AppPackage 检查前置说明：仅匹配 -Diast.app.packages 配置的包前缀（如 org/owasp/benchmark/testcode），
+ * 不会影响 Tomcat/Spring 框架类（Http/Source 目标），因为这些类不在应用包前缀范围内。
  */
 public class IastTransformer implements ClassFileTransformer {
 
@@ -23,83 +25,157 @@ public class IastTransformer implements ClassFileTransformer {
                             Class<?> classBeingRedefined,
                             ProtectionDomain protectionDomain,
                             byte[] classfileBuffer) {
-
+        boolean isJdbcTemplate = "org/springframework/jdbc/core/JdbcTemplate".equals(className);
+        try {
+        if (isJdbcTemplate) {
+            AgentEarlyLog.write("[IAST DEBUG] transform() called for JdbcTemplate, excluded=" + AgentConfig.isExcludedClass(className));
+        }
+        // 临时诊断：testcode 类的 transform() 调用情况
+        if (className != null && className.startsWith("org/owasp/benchmark/testcode")) {
+            System.out.println("[IAST DEBUG] transform() ENTRY testcode: " + className + ", excluded=" + AgentConfig.isExcludedClass(className) + ", appPackages=" + java.util.Arrays.toString(AgentConfig.getAppPackages()) + ", isAppPackage=" + PropagatorTransformer.isAppPackageClass(className));
+        }
         if (AgentConfig.isExcludedClass(className)) return null;
 
-        // ========== Http 插桩点 ==========
-        // 匹配方式：类实现了 Servlet/Filter，方法描述符含 HttpServletRequest
-        // 不硬编码类名——Spring Boot 的 DispatcherServlet 等也会被匹配
+        // 应用包路径自动插桩（工作线1）：对匹配 -Diast.app.packages 的类，
+        // 自动将签名 (HttpServletRequest, String) → String 的方法插桩为 Propagator，
+        // 修复 Benchmark 内部类传播链断裂。isAppPackageClass 内部已前置 propagator 开关检查。
+        if (PropagatorTransformer.isAppPackageClass(className)) {
+            System.out.println("[IAST Agent] 拦截到 App 包 Propagator 目标类: " + className + ", loader=" + loader);
+            return PropagatorTransformer.transformForAppClass(classfileBuffer);
+        }
+
+        if (isJdbcTemplate) AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate: before HttpTransformer check");
         if (HttpTransformer.isTargetClass(className, classfileBuffer)) {
+            if (isJdbcTemplate) AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate: matched by HttpTransformer!");
             System.out.println("[IAST Agent] 拦截到 Http 目标类: " + className + ", loader=" + loader);
             return HttpTransformer.transform(classfileBuffer, loader);
         }
 
-        // ========== Source 插桩点 ==========
+        if (isJdbcTemplate) AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate: before SourceTransformer check");
         if (SourceTransformer.isTargetClass(className, classfileBuffer)) {
+            if (isJdbcTemplate) AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate: matched by SourceTransformer!");
             System.out.println("[IAST Agent] 拦截到 Source 目标类: " + className + ", loader=" + loader);
             return SourceTransformer.transform(classfileBuffer, loader);
         }
 
-        // ========== Propagator 插桩点 ==========
-        // 目标：java.lang.String / java.lang.StringBuilder / java.lang.StringBuffer
-        // Bootstrap 类，loader=null
+        if (isJdbcTemplate) AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate: before PropagatorTransformer check");
         if (AgentConfig.isFeatureEnabled("propagator") && PropagatorTransformer.isTargetClass(className)) {
+            if (isJdbcTemplate) AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate: matched by PropagatorTransformer!");
             System.out.println("[IAST Agent] 拦截到 Propagator 目标类: " + className + ", loader=" + loader);
+            byte[] bytes = PropagatorTransformer.transform(classfileBuffer);
+            // 链式应用 Sink 插桩：某些类（如 java/io/File）同时是 Propagator 和 Sink 目标，
+            // 需要在 Propagator 处理后再应用 Sink，否则 Sink 方法（File.exists, File.<init>）不会被插桩
+            if (SinkTransformer.isTargetClass(className)) {
+                bytes = SinkTransformer.transform(bytes);
+            } else if (SinkTransformer.isXPathClass(className, bytes)) {
+                bytes = SinkTransformer.transform(bytes);
+            }
+            return bytes;
+        }
+
+        if (AgentConfig.isFeatureEnabled("propagator") && PropagatorTransformer.isEnumerationImplClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 Enumeration Propagator 目标类: " + className + ", loader=" + loader);
             return PropagatorTransformer.transform(classfileBuffer);
         }
 
-        // ========== Sink 插桩点 ==========
-        // 目标：java.lang.Runtime / java.lang.ProcessBuilder（Bootstrap 类）
+        if (isJdbcTemplate) AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate: before SinkTransformer.isTargetClass check");
         if (SinkTransformer.isTargetClass(className)) {
+            if (isJdbcTemplate) {
+                AgentEarlyLog.write("[IAST DEBUG] SinkTransformer.isTargetClass matched JdbcTemplate, sql-sink=" + AgentConfig.isFeatureEnabled("sql-sink"));
+            }
+            if ("java/nio/file/Files".equals(className) && !AgentConfig.isFeatureEnabled("nio-path-sink")) {
+                return null;
+            }
+            if (("org/springframework/expression/spel/standard/SpelExpressionParser".equals(className)
+                    || "org/springframework/expression/spel/standard/TemplateAwareExpressionParser".equals(className))
+                    && !AgentConfig.isFeatureEnabled("spel-sink")) {
+                return null;
+            }
+            if (isJdbcTemplate) {
+                AgentEarlyLog.write("[IAST DEBUG] transform hit JdbcTemplate class, calling SinkTransformer.transform");
+            }
             System.out.println("[IAST Agent] 拦截到 Sink 目标类: " + className + ", loader=" + loader);
+            byte[] result = SinkTransformer.transform(classfileBuffer);
+            if (isJdbcTemplate) {
+                AgentEarlyLog.write("[IAST DEBUG] SinkTransformer.transform returned, bytes=" + (result != null ? result.length : "null"));
+            }
+            return result;
+        }
+
+        if (AgentConfig.isFeatureEnabled("spel-sink") && SinkTransformer.isSpelParserClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 SpEL Sink 目标类(动态): " + className + ", loader=" + loader);
             return SinkTransformer.transform(classfileBuffer);
         }
 
-        // ========== PreparedStatement Sanitizer 插桩点 ==========
-        // 目标：任何实现了 java.sql.PreparedStatement 的类（含 setString 方法）
-        // ★ 必须在 Statement Sink 之前检查！因为 PreparedStatement 也实现了 Statement
-        // 如果先匹配 Statement Sink，setString 净化就不会被应用
         if (SanitizerTransformer.isPreparedStatementClass(className, classfileBuffer)) {
             System.out.println("[IAST Agent] 拦截到 PreparedStatement Sanitizer 目标类: " + className + ", loader=" + loader);
-            return SanitizerTransformer.transform(classfileBuffer);
+            byte[] bytes = SanitizerTransformer.transform(classfileBuffer);
+            if (AgentConfig.isFeatureEnabled("sql-sink")) {
+                System.out.println("[IAST Agent] PreparedStatement 同时应用 Sink Transformer: " + className);
+                bytes = SinkTransformer.transform(bytes);
+            }
+            return bytes;
         }
 
-        // ========== SQL Sink 插桩点 ==========
-        // 目标：任何实现了 java.sql.Statement 的类（含 executeQuery(String) 方法）
-        // 注意：PreparedStatement 实现类已在上面被 PreparedStatement Sanitizer 路由拦截
         if (AgentConfig.isFeatureEnabled("sql-sink") && SinkTransformer.isStatementClass(className, classfileBuffer)) {
             System.out.println("[IAST Agent] 拦截到 Sink 目标类(Statement): " + className + ", loader=" + loader);
             return SinkTransformer.transform(classfileBuffer);
         }
 
-        // ========== SSRF Sink 插桩点 ==========
-        // 目标：HttpURLConnection 的具体子类（动态检测父类）
+        if (SinkTransformer.isJspWriterClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 JspWriter Sink 目标类: " + className + ", loader=" + loader);
+            return SinkTransformer.transform(classfileBuffer);
+        }
+
+        if (SinkTransformer.isPrintWriterClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 PrintWriter 子类 Sink 目标类: " + className + ", loader=" + loader);
+            return SinkTransformer.transform(classfileBuffer);
+        }
+
+        if (SinkTransformer.isXPathClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 XPath Sink 目标类: " + className + ", loader=" + loader);
+            return SinkTransformer.transform(classfileBuffer);
+        }
+
         if (SinkTransformer.isHttpUrlConnectionClass(className, classfileBuffer)) {
             System.out.println("[IAST Agent] 拦截到 SSRF Sink 目标类: " + className + ", loader=" + loader);
             return SinkTransformer.transform(classfileBuffer);
         }
 
-        // ========== Sanitizer 插桩点 ==========
-        // 目标：java.lang.Integer / java.lang.Long（Bootstrap 类）
+        if (AgentConfig.isFeatureEnabled("xxe-sink")
+                && (SinkTransformer.isSaxParserClass(className, classfileBuffer)
+                    || SinkTransformer.isDocumentBuilderClass(className, classfileBuffer))) {
+            System.out.println("[IAST Agent] 拦截到 XXE Sink 目标类: " + className + ", loader=" + loader);
+            return SinkTransformer.transform(classfileBuffer);
+        }
+
+        if (AgentConfig.isFeatureEnabled("xxe-sink") && SinkTransformer.isXmlReaderClass(className, classfileBuffer)) {
+            System.out.println("[IAST Agent] 拦截到 XMLReader Sink 目标类: " + className + ", loader=" + loader);
+            return SinkTransformer.transform(classfileBuffer);
+        }
+
         if (SanitizerTransformer.isTargetClass(className)) {
             System.out.println("[IAST Agent] 拦截到 Sanitizer 目标类: " + className + ", loader=" + loader);
             return SanitizerTransformer.transform(classfileBuffer);
         }
 
-        // ========== Thread Transfer 插桩点 ==========
-        // 目标：java.lang.Thread（Bootstrap 类）—— 跨线程污点传递
         if (AgentConfig.isFeatureEnabled("thread-transfer") && ThreadTransferTransformer.isTargetClass(className)) {
             System.out.println("[IAST Agent] 拦截到 ThreadTransfer 目标类: " + className + ", loader=" + loader);
             return ThreadTransferTransformer.transform(classfileBuffer);
         }
 
-        // ========== ThreadPoolExecutor 跨线程传播插桩点 ==========
-        // 目标：java.util.concurrent.ThreadPoolExecutor —— 线程池跨线程污点传递
         if (AgentConfig.isFeatureEnabled("thread-transfer") && ThreadTransferTransformer.isThreadPoolExecutorClass(className)) {
             System.out.println("[IAST Agent] 拦截到 ThreadPoolTransfer 目标类: " + className + ", loader=" + loader);
             return ThreadTransferTransformer.transform(classfileBuffer);
         }
 
         return null;
+        } catch (Throwable t) {
+            System.out.println("[IAST Agent] transform() EXCEPTION for class=" + className + ": " + t.getClass().getName() + ": " + t.getMessage());
+            if (isJdbcTemplate) {
+                AgentEarlyLog.write("[IAST DEBUG] JdbcTemplate transform() EXCEPTION: " + t.getClass().getName() + ": " + t.getMessage());
+            }
+            return null;
+        }
     }
 }

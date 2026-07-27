@@ -25,6 +25,8 @@ public class DemoMain {
         runSafeCase();
         System.out.println();
         runTaintedCase();
+        System.out.println();
+        runPathTraversalCase();
     }
 
     private static void runSafeCase() {
@@ -50,6 +52,22 @@ public class DemoMain {
             PropagatorHandler.onConcatExit(result, prefix, username);
 
             SinkHandler.onExecEnter(result);
+        } finally {
+            HttpHandler.onServiceExit();
+        }
+    }
+
+    private static void runPathTraversalCase() {
+        System.out.println("--- 场景 3：污点路径传播到文件检测 ---");
+        HttpHandler.onServiceEnter(null, null);
+        try {
+            String fileName = "..\\..\\windows\\win.ini";
+            SourceHandler.onGetParameterExit(fileName, DemoMain.class, "fileName");
+
+            java.io.File file = new java.io.File(fileName);
+            PropagatorHandler.onFileCtorExit(null, file, fileName);
+
+            SinkHandler.onFileExistsEnter(file);
         } finally {
             HttpHandler.onServiceExit();
         }

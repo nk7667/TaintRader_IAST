@@ -45,6 +45,7 @@ tmp_*.py
 fp_report.txt
 debug-*.md
 *.ps1
+!start-benchmark.ps1
 *.sh
 SocketTest.java
 BenchmarkJava/

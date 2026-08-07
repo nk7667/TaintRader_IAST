@@ -1,4 +1,4 @@
-# Compiled class files
+﻿# Compiled class files
 *.class
 
 # Package files
@@ -28,6 +28,21 @@ hs_err_pid*
 # Build
 dependency-reduced-pom.xml
 
+# Go build artifacts
+*.exe
+**/iast-server-linux
+
+# Python diagnostic scripts
+*.py
+
+# Temp diagnostic data
+*.json
+!package.json
+!package-lock.json
+!tsconfig.json
+*.tmp/
+*.tmp
+
 # Publish exclusions
 学习/
 .trae/
@@ -40,8 +55,6 @@ __pycache__/
 *.lck
 cookies.txt
 seed.json
-tmp_*.json
-tmp_*.py
 fp_report.txt
 debug-*.md
 *.ps1
@@ -50,3 +63,10 @@ debug-*.md
 SocketTest.java
 BenchmarkJava/
 testfiles/
+reference/
+iast-demo-a1/
+
+
+# Trae IDE artifacts
+criptssafe_rm_aliases*
+for agent instrumentation*

@@ -1,15 +1,24 @@
 package com.vuln.lab;
 
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.FileInputStream;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -20,6 +29,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 @RestController
+@RequestMapping("/lab")
 public class VulnController {
 
     // ========================= 命令注入 =========================
@@ -49,6 +59,118 @@ public class VulnController {
             reader.close();
         } catch (Exception e) { return "Error: " + e.getMessage(); }
         return sb.toString();
+    }
+
+    @GetMapping("/rce/format")
+    public String rceFormat(@RequestParam String cmd) {
+        try {
+            String command = String.format("cmd /c %s", cmd);
+            Process p = Runtime.getRuntime().exec(command);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/rce/replace")
+    public String rceReplace(@RequestParam String cmd) {
+        try {
+            String command = "cmd /c __PLACEHOLDER__".replace("__PLACEHOLDER__", cmd);
+            Process p = Runtime.getRuntime().exec(command);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/rce/substring")
+    public String rceSubstring(@RequestParam String cmd) {
+        try {
+            String command = ("xx" + cmd).substring(2);
+            Process p = Runtime.getRuntime().exec(command);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/rce/lower")
+    public String rceLower(@RequestParam String cmd) {
+        try {
+            String command = cmd.toLowerCase();
+            Process p = Runtime.getRuntime().exec(command);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/rce/valueof")
+    public String rceValueOf(@RequestParam String cmd) {
+        try {
+            String command = String.valueOf(cmd);
+            Process p = Runtime.getRuntime().exec(command);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @PostMapping("/rce/body")
+    public String rceBody(@RequestBody byte[] body) {
+        try {
+            String cmd = new String(body, StandardCharsets.UTF_8).trim();
+            Process p = Runtime.getRuntime().exec(cmd);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/rce/decode")
+    public String rceDecode(@RequestParam String cmd) {
+        try {
+            String decoded = URLDecoder.decode(cmd, "UTF-8");
+            Process p = Runtime.getRuntime().exec(decoded);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
     }
 
     // ========================= SQL 注入 =========================
@@ -177,5 +299,94 @@ public class VulnController {
         future.get(5000, TimeUnit.MILLISECONDS);
         executor.shutdown();
         return sb.length() > 0 ? sb.toString() : "No output (timeout)";
+    }
+
+    @GetMapping("/rce/trim")
+    public String rceTrim(@RequestParam String cmd) {
+        try {
+            String command = cmd.trim();
+            Process p = Runtime.getRuntime().exec(command);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/rce/split")
+    public String rceSplit(@RequestParam String cmd) {
+        try {
+            // cmd="whoami;id" → split后取第一段执行
+            String[] parts = cmd.split(";");
+            Process p = Runtime.getRuntime().exec(parts[0]);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/rce/header")
+    public String rceHeader(@RequestHeader("X-Cmd") String cmd) {
+        try {
+            Process p = Runtime.getRuntime().exec(cmd);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = reader.readLine()) != null) { sb.append(line).append("\n"); }
+            reader.close();
+            return sb.toString();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    // ========================= 反序列化 =========================
+
+    @GetMapping("/deserialize/basic")
+    public String deserializeBasic(@RequestParam String data) {
+        try {
+            // 将污点数据(base64)解码后反序列化 — 应被检出
+            byte[] bytes = java.util.Base64.getDecoder().decode(data);
+            ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bytes));
+            Object obj = ois.readObject();
+            ois.close();
+            return "Deserialized: " + obj.getClass().getName();
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    @GetMapping("/deserialize/safe")
+    public String deserializeSafe() {
+        try {
+            // 内部生成数据反序列化 — 不应误报
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            ObjectOutputStream oos = new ObjectOutputStream(baos);
+            oos.writeObject("safe-data");
+            oos.close();
+            byte[] bytes = baos.toByteArray();
+            ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bytes));
+            Object obj = ois.readObject();
+            ois.close();
+            return "Deserialized: " + obj;
+        } catch (Exception e) {
+            return "Error: " + e.getMessage();
+        }
+    }
+
+    // ========================= 统计端点 =========================
+
+    @GetMapping("/stats")
+    public String stats() {
+        return "{\"endpoints\": 18, \"vulnTypes\": [\"CommandInjection\", \"SqlInjection\", \"SSRF\", \"PathTraversal\", \"Deserialization\"]}";
     }
 }

@@ -46,6 +46,15 @@ public class TestApp {
         // 恢复防御
         System.setProperty("rasp.defense.enabled", "true");
 
+        // 场景 4：验证 Runtime.exec() 是否被 ProcessBuilder hook 拦截
+        System.out.println("\n--- 场景 4: Runtime.exec() 恶意命令（验证是否被拦截）---");
+        try {
+            Runtime.getRuntime().exec("cmd /c ping 127.0.0.1 & whoami").waitFor();
+            System.out.println(">>> Runtime.exec() 未被拦截！（ProcessBuilder hook 没覆盖到）");
+        } catch (SecurityException e) {
+            System.out.println(">>> Runtime.exec() 被拦截: " + e.getMessage());
+        }
+
         System.out.println("\n=== Stage2 TestApp 结束 ===");
     }
 }
